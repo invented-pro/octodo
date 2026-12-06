@@ -33,6 +33,8 @@ English | [中文简体](./README.zh-CN.md)
 * **Mobile App Access**
   * Drive Octodo from your phone over chat — Feishu (Lark) first.
   * Commands, terminal output and task results land straight in the chat.
+* **Local AI**
+  * An on-device agent docked under your terminals — no cloud, no API key.
 * **Zero-Config Auto-Discovery**
   * Instant detection of all local shells right out of the box.
   * Seamless, automatic integration with **WSL** distributions.
