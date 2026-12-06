@@ -53,6 +53,12 @@ dependencies:
   retry: ^3.1.2
   cryptography: ^2.9.0
 
+  # On-device AI (docs/ai-integration-plan.md). Pinned exactly: both
+  # packages release often, and the engine's native libraries and its
+  # model catalog move with every release.
+  flutter_edge_ai: 2.7.2
+  flutter_edge_ai_litertlm: 1.21.2
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -70,6 +76,11 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   flutter_launcher_icons: "^0.14.4"
   msix: ^3.18.0
+
+  # Phase 0 of the on-device AI plan runs against a built app, not a unit
+  # test: see integration_test/ and docs/ai-integration-plan.md, 3.5.
+  integration_test:
+    sdk: flutter
 
 # Root cause of the override below (app crashed on launch, 2026-08-25):
 # flutter_alacritty declares `flutter_rust_bridge: ^2.12.0`, so pub resolves the

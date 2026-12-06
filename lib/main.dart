@@ -9,6 +9,7 @@ import 'package:flex_color_picker/flex_color_picker.dart';
 import 'package:flutter_alacritty/flutter_alacritty.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:window_manager/window_manager.dart';
+import 'src/agent/agent_runtime.dart';
 import 'src/app_info.dart';
 import 'src/feishu/feishu_binding_flow.dart';
 import 'src/feishu/feishu_integration.dart';
@@ -163,6 +164,11 @@ Future<void> main() async {
   // agree so the chrome never flashes a different shade around the
   // terminal grid.
   await _initSettings();
+  // Registers the on-device AI engine (docs/ai-integration-plan.md,
+  // Phase 0). Not awaited: it loads no model and must not hold up the
+  // first frame. Whatever needs the engine awaits
+  // `AgentRuntime.instance.ready`.
+  AgentRuntime.instance.start();
   final backgroundColor = kTerminalBackground;
   // window_manager: required before any WindowOptions / show call so
   // the plugin's platform-channel handlers are wired up. Sets the

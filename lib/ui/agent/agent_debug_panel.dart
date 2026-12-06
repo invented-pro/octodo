@@ -1,0 +1,568 @@
+// The developer page for the on-device agent
+// (docs/ai-integration-plan.md, section 3.4). It is offered in Settings
+// only while `agentDebugUiEnabled` is true: a debug build, or a profile
+// or release build started with `--dart-define=OCTODO_AI_DEBUG=true`.
+//
+// Phase 0 uses it to install the picker's models, to switch between
+// them and to run the probes of `agent_probe.dart` by hand; "Copy JSON"
+// puts the measurements on the clipboard as one JSON object per probe
+// run, holding the fields the Phase 0 integration test records
+// (`ProbeReport.toJson`) plus which probe ran, the backend target, the
+// load time and the process size.
+
+import 'dart:convert' show jsonEncode;
+import 'dart:io' show ProcessInfo;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_edge_ai/flutter_edge_ai.dart'
+    show
+        ActivationDataType,
+        CancelToken,
+        DownloadCancelledException,
+        InferenceModel,
+        PreferredBackend;
+import 'package:path/path.dart' as p;
+
+import '../../src/agent/agent_models.dart';
+import '../../src/agent/agent_probe.dart';
+import '../../src/agent/agent_runtime.dart';
+import '../../src/agent/model_manager.dart';
+import '../../src/theme/palette_context.dart';
+import '../settings/chrome/settings_card.dart';
+import '../settings/chrome/settings_row.dart';
+
+/// Where a probe runs the active model.
+enum ProbeTarget {
+  /// As the agent loads it: the catalog's backend, GPU then CPU.
+  agentDefault('Agent default (GPU, then CPU)'),
+
+  cpu('CPU'),
+
+  gpu('GPU'),
+
+  gpuFloat32('GPU, float32');
+
+  const ProbeTarget(this.label);
+
+  final String label;
+
+  PreferredBackend get backend =>
+      this == cpu ? PreferredBackend.cpu : PreferredBackend.gpu;
+
+  /// What to ask the GPU for; null leaves it to the model file.
+  ActivationDataType? get activationDataType =>
+      this == gpuFloat32 ? ActivationDataType.float32 : null;
+}
+
+class AgentDebugPanel extends StatefulWidget {
+  const AgentDebugPanel({super.key});
+
+  @override
+  State<AgentDebugPanel> createState() => _AgentDebugPanelState();
+}
+
+class _AgentDebugPanelState extends State<AgentDebugPanel> {
+  static const _probe = AgentProbe();
+
+  ModelManager? _models;
+  Object? _engineError;
+  String? _activePath;
+  ProbeTarget _target = ProbeTarget.agentDefault;
+  bool _running = false;
+
+  /// Cancels the download in flight, if any. The only way to stop one:
+  /// the manager's watchdog waits for five minutes without progress.
+  CancelToken? _downloadToken;
+
+  final _promptController = TextEditingController(
+    text: 'In one sentence, what does "git stash" do?',
+  );
+  final _fileController = TextEditingController();
+  final _log = StringBuffer();
+  final List<Map<String, Object?>> _reports = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _attach();
+  }
+
+  Future<void> _attach() async {
+    try {
+      final models = await AgentRuntime.instance.modelsWhenReady;
+      if (!mounted) return;
+      models.addListener(_onModelsChanged);
+      setState(() => _models = models);
+      await models.refresh();
+      await _readActivePath();
+    } catch (e) {
+      if (mounted) setState(() => _engineError = e);
+    }
+  }
+
+  void _onModelsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// Reads where the active model is and shows it. Rebuilds: the last
+  /// notification the manager sent came before the path was known.
+  Future<void> _readActivePath() async {
+    final models = _models;
+    final model = models?.activeModel;
+    if (model == null) {
+      if (mounted && _activePath != null) setState(() => _activePath = null);
+      return;
+    }
+    String? path;
+    try {
+      path = await models!.pathOf(model);
+    } catch (_) {
+      path = null;
+    }
+    if (!mounted || path == _activePath) return;
+    setState(() => _activePath = path);
+  }
+
+  @override
+  void dispose() {
+    _models?.removeListener(_onModelsChanged);
+    _promptController.dispose();
+    _fileController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final models = _models;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SettingsSectionHeader('ON-DEVICE AGENT (DEVELOPER PAGE)'),
+        SettingsCard(children: [_engineRow()]),
+        if (models != null) ...[
+          const SettingsSectionHeader('MODELS'),
+          SettingsCard(
+            children: [
+              for (final status in models.statuses) _modelRow(status),
+            ],
+          ),
+          const SettingsSectionHeader('PROBES'),
+          SettingsCard(children: [_promptRow(), _targetRow()]),
+          const SettingsSectionHeader('INSTALL FROM FILE'),
+          SettingsCard(children: [_fileRow()]),
+        ],
+        const SettingsSectionHeader('OUTPUT'),
+        SettingsCard(children: [_logActions(), _logView(context)]),
+      ],
+    );
+  }
+
+  Widget _engineRow() {
+    final error = _engineError;
+    final active = _models?.activeModel;
+    final String subtitle;
+    if (error != null) {
+      subtitle = 'The engine could not be registered: $error';
+    } else if (_models == null) {
+      subtitle = 'Registering the engine…';
+    } else if (active == null) {
+      subtitle = 'Registered. No agent model is active.';
+    } else {
+      final path = _activePath;
+      subtitle = 'Registered. Active model: ${active.displayName}'
+          '${path == null ? '' : '\n$path'}';
+    }
+    return SettingsCardRow(
+      leadingIcon: Icons.psychology_outlined,
+      title: 'flutter_edge_ai with the LiteRT-LM engine',
+      subtitle: subtitle,
+      trailing: const SizedBox.shrink(),
+    );
+  }
+
+  Widget _modelRow(AgentModelStatus status) {
+    final palette = context.palette;
+    final models = _models!;
+    final model = status.model;
+    final idle = !_running && !status.busy;
+    final toolCalls = model.toolCalls == AgentToolCallMode.native
+        ? 'native tool calls'
+        : 'tool calls parsed from text';
+    return SettingsCardRow(
+      leadingIcon: status.state == AgentModelState.active
+          ? Icons.check_circle_outline
+          : Icons.memory_outlined,
+      title: '${model.displayName}${model.isDefault ? ' (default)' : ''}',
+      subtitle: '${formatAgentModelSize(model.file.sizeBytes)} · '
+          '$toolCalls · ${_stateLabel(status)}',
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (status.state == AgentModelState.downloading) ...[
+            Text(
+              '${status.progress ?? 0} %',
+              style: TextStyle(color: palette.textSecondary, fontSize: 12),
+            ),
+            TextButton(
+              onPressed: _cancelDownload,
+              child: const Text('Cancel'),
+            ),
+          ] else ...[
+            if (status.state == AgentModelState.missing)
+              TextButton(
+                onPressed: idle
+                    ? () => _run(
+                          'Installing ${model.displayName}',
+                          () {
+                            final token = CancelToken();
+                            _downloadToken = token;
+                            return models.install(model, cancelToken: token);
+                          },
+                        )
+                    : null,
+                child: const Text('Install'),
+              )
+            else ...[
+              if (status.state != AgentModelState.active)
+                TextButton(
+                  onPressed: idle
+                      ? () => _run(
+                            'Activating ${model.displayName}',
+                            () => models.activate(model),
+                          )
+                      : null,
+                  child: const Text('Activate'),
+                ),
+              TextButton(
+                onPressed: idle
+                    ? () => _run(
+                          'Removing ${model.displayName}',
+                          () => models.uninstall(model),
+                        )
+                    : null,
+                child: Text(
+                  'Delete',
+                  style: TextStyle(color: palette.accentPink),
+                ),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  String _stateLabel(AgentModelStatus status) => switch (status.state) {
+        AgentModelState.missing => 'not installed',
+        AgentModelState.downloading => 'downloading',
+        AgentModelState.installed => 'installed',
+        AgentModelState.active => 'active',
+      };
+
+  Widget _promptRow() {
+    final palette = context.palette;
+    final idle = !_running;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _promptController,
+              cursorColor: palette.accentBlue,
+              decoration: const InputDecoration(
+                hintText: 'A question for the active model',
+                isDense: true,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: idle
+                ? () => _runProbe(
+                      'ask',
+                      (model, file) => _probe.prompt(
+                        model,
+                        _promptController.text,
+                        modelFile: file,
+                      ),
+                    )
+                : null,
+            child: const Text('Ask'),
+          ),
+          TextButton(
+            onPressed: idle
+                ? () => _runProbe(
+                      'add',
+                      (model, file) => _probe.toolCall(
+                        model,
+                        modelFile: file,
+                        prompt: kProbeAddPrompt,
+                        tool: kProbeAddTool,
+                        answer: answerProbeAdd,
+                      ),
+                    )
+                : null,
+            child: const Text('Tool call'),
+          ),
+          TextButton(
+            onPressed: idle
+                ? () => _runProbe(
+                      'copy',
+                      (model, file) => _probe.prompt(
+                        model,
+                        probeCopyPrompt,
+                        modelFile: file,
+                      ),
+                    )
+                : null,
+            child: const Text('Copy check'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _targetRow() {
+    final palette = context.palette;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 12, 8),
+      child: Row(
+        children: [
+          Text(
+            'Run on',
+            style: TextStyle(color: palette.textSecondary, fontSize: 12),
+          ),
+          const SizedBox(width: 8),
+          DropdownButton<ProbeTarget>(
+            value: _target,
+            isDense: true,
+            items: [
+              for (final target in ProbeTarget.values)
+                DropdownMenuItem(value: target, child: Text(target.label)),
+            ],
+            onChanged: _running
+                ? null
+                : (target) => setState(() => _target = target!),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _fileRow() {
+    final palette = context.palette;
+    final idle = !_running;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _fileController,
+              cursorColor: palette.accentBlue,
+              decoration: const InputDecoration(
+                hintText: 'Path to a model file the catalog names, '
+                    'e.g. gemma-4-E2B-it.litertlm',
+                isDense: true,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: idle ? _installFromFile : null,
+            child: const Text('Install'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _installFromFile() async {
+    final models = _models;
+    final path = _fileController.text.trim();
+    if (models == null || path.isEmpty) return;
+    final model = AgentModel.byFileName(p.basename(path));
+    if (model == null) {
+      _append(
+        '"${p.basename(path)}" is not one of the agent\'s model files. '
+        'Expected one of: '
+        '${AgentModel.all.map((m) => m.fileName).join(', ')}.',
+      );
+      return;
+    }
+    await _run(
+      'Installing ${model.displayName} from $path',
+      () => models.installFromFile(model, path),
+    );
+  }
+
+  Widget _logActions() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          TextButton(
+            onPressed: _reports.isEmpty ? null : _copyJson,
+            child: const Text('Copy JSON'),
+          ),
+          TextButton(
+            onPressed: _log.isEmpty ? null : _clear,
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _logView(BuildContext context) {
+    final palette = context.palette;
+    return Container(
+      height: 260,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: palette.surface0,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: palette.outline),
+      ),
+      child: SingleChildScrollView(
+        child: SelectableText(
+          _log.toString(),
+          style: TextStyle(
+            color: palette.textBody,
+            fontSize: 12,
+            fontFamily: 'monospace',
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Runs one manager operation and reports how it ended.
+  Future<void> _run(String doing, Future<void> Function() action) async {
+    setState(() => _running = true);
+    try {
+      await action();
+      await _readActivePath();
+      _append('$doing: done');
+    } on DownloadCancelledException {
+      _append('$doing: cancelled');
+    } catch (e) {
+      _append('$doing failed: $e');
+    } finally {
+      _downloadToken = null;
+      if (mounted) setState(() => _running = false);
+    }
+  }
+
+  /// Stops the download in flight. The manager drops the attempt and
+  /// says what the store really holds; a download the watchdog cancelled
+  /// is not affected.
+  void _cancelDownload() =>
+      _downloadToken?.cancel('Cancelled from the developer page');
+
+  /// Opens the active model on the chosen backend, runs [probe] on it and
+  /// records what it measured. [probeName] says which of the probes it
+  /// was, and goes into the report.
+  ///
+  /// A model opened for a backend other than the agent's is this probe's
+  /// to close; the agent's own model stays open.
+  Future<void> _runProbe(
+    String probeName,
+    Future<ProbeReport> Function(InferenceModel model, String modelFile) probe,
+  ) async {
+    final models = _models;
+    final model = models?.activeModel;
+    if (models == null) return;
+    if (model == null) {
+      _append('No agent model is active. Install or activate one first.');
+      return;
+    }
+    setState(() => _running = true);
+    final runtime = AgentRuntime.instance;
+    final target = _target;
+    final watch = Stopwatch()..start();
+    try {
+      final InferenceModel handle;
+      var opened = false;
+      if (target == ProbeTarget.agentDefault) {
+        handle = await runtime.loadActiveModel();
+      } else {
+        handle = await runtime.openActiveModelOn(
+          target.backend,
+          activationDataType: target.activationDataType,
+        );
+        opened = true;
+      }
+      try {
+        final report = await probe(handle, model.fileName);
+        _appendReport(
+          report,
+          probe: probeName,
+          target: target,
+          loadMs: watch.elapsedMilliseconds,
+        );
+      } finally {
+        if (opened) await handle.close();
+      }
+    } catch (e) {
+      _append('Probe failed: $e');
+    } finally {
+      if (mounted) setState(() => _running = false);
+    }
+  }
+
+  void _appendReport(
+    ProbeReport report, {
+    required String probe,
+    required ProbeTarget target,
+    required int loadMs,
+  }) {
+    final rssMb = ProcessInfo.currentRss ~/ (1024 * 1024);
+    _reports.add({
+      'kind': 'probe',
+      'at': DateTime.now().toUtc().toIso8601String(),
+      'probe': probe,
+      ...report.toJson(),
+      'target': target.name,
+      'loadMs': loadMs,
+      'rssMb': rssMb,
+    });
+    _append(
+      [
+        '${report.modelFile} · ${report.backend ?? 'unknown'} backend · '
+            'context ${report.maxTokens} · load $loadMs ms · '
+            'process $rssMb MB',
+        'first text ${report.firstTextMs} ms · '
+            'total ${report.generateMs} ms · '
+            '${report.textChars} chars · '
+            '${report.charsPerSecond.toStringAsFixed(1)} chars/s · '
+            'thinking ${report.thinkingChars} chars',
+        if (report.toolCalls.isNotEmpty)
+          'tool calls: ${report.toolCalls.join(', ')}',
+        // Only the probe a check belongs to can pass or fail it.
+        if (probe == 'add')
+          'add check: ${probeAddPassed(report) ? 'PASS' : 'FAIL'}',
+        if (probe == 'copy')
+          'copy score: ${probeCopyScore(report.text)}/${kProbeCopyFacts.length}',
+        'reply: ${report.text.trim()}',
+      ].join('\n'),
+    );
+  }
+
+  void _append(String line) {
+    if (!mounted) return;
+    setState(() => _log.writeln(line));
+  }
+
+  void _clear() => setState(_log.clear);
+
+  void _copyJson() {
+    Clipboard.setData(
+      ClipboardData(text: _reports.map(jsonEncode).join('\n')),
+    );
+  }
+}

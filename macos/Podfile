@@ -1,4 +1,6 @@
-platform :osx, '12.0'
+# 14.0: the on-device AI engine (flutter_edge_ai_litertlm) builds its
+# libraries for macOS 14 — see docs/ai-integration-plan.md, decision 4.
+platform :osx, '14.0'
 
 # CocoaPods analytics sends network stats synchronously affecting flutter build latency.
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
@@ -43,10 +45,10 @@ post_install do |installer|
     # Flutter) deletes the setting entirely for pods below 12.0 so they
     # inherit — either way pods declaring 10.15 (FlutterMacOS, flutter_pty,
     # rust_lib_flutter_alacritty) need an explicit clamp to the platform
-    # declared above.
+    # declared above (14.0 since the on-device AI engine requires it).
     target.build_configurations.each do |config|
-      if config.build_settings['MACOSX_DEPLOYMENT_TARGET'].to_f < 12.0
-        config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '12.0'
+      if config.build_settings['MACOSX_DEPLOYMENT_TARGET'].to_f < 14.0
+        config.build_settings['MACOSX_DEPLOYMENT_TARGET'] = '14.0'
       end
     end
   end

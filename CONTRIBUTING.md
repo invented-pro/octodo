@@ -25,6 +25,20 @@ flutter test
 flutter run -d windows
 ```
 
+### First build: the on-device AI engine
+
+The app embeds [flutter_edge_ai](https://flutteredge.ai) with the
+LiteRT-LM engine (see [the integration plan](docs/ai-integration-plan.md)).
+The first build — on any platform, and for `flutter test` as well —
+downloads the engine's native libraries from a GitHub release (95.5 MB on
+Windows) and checks their SHA-256. That step has no retry and no mirror;
+it honours `HTTPS_PROXY`, so a build on a network that reaches GitHub
+only through a proxy needs that variable set. Model downloads later do
+not depend on reaching huggingface.co: the model manager falls back to a
+mirror and checks every file against the catalog's SHA-256. Findings and
+measurements go into `docs/ai-feasibility.md`, which Phase 0 has not
+produced yet (docs/ai-integration-plan.md, section 3.5).
+
 ## Code style
 
 - `flutter_lints` is the baseline (`analysis_options.yaml`).

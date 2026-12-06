@@ -87,9 +87,19 @@ Both packages need Flutter 3.44 or later; Octodo builds with 3.47.9.
 
 Adding the core package brings five plugins that Octodo did not have:
 `path_provider`, `shared_preferences`, `background_downloader`,
-`connectivity_plus` and `large_file_handler`. macOS gains native code
-from four of them, Windows from one (`connectivity_plus`), Linux from
-none (its implementations are Dart only).
+`connectivity_plus` and `large_file_handler`. Native code the build
+gains on each platform:
+
+- **Windows:** the framework's own plugin, `connectivity_plus`, and
+  `jni` — a Java bridge that `path_provider` and `shared_preferences`
+  pull in through their Android implementations; it is built whenever
+  the build machine has a JDK. Besides these, the engine's 23 DLLs.
+- **macOS:** the framework's own plugin, `connectivity_plus`,
+  `large_file_handler`, `shared_preferences_foundation` and
+  `path_provider_foundation`.
+- **Linux:** the framework's own plugin and `jni`.
+
+The rest of the new packages are Dart only.
 
 ### 2.4 Review decisions
 
@@ -168,7 +178,10 @@ Native Assets.
 
 The engine is registered in `main()` after settings load. No model is
 loaded at startup, so nothing changes for users who never enable the
-agent.
+agent. Registration passes `maxDownloadRetries: 3` instead of the
+framework's default 10: a download is tried on the catalog's site and
+then on its mirror, and on a network that cannot reach huggingface.co
+at all the extra attempts only delay the mirror.
 
 ### 3.4 Model manager
 
