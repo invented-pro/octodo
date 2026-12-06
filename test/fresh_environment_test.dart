@@ -36,15 +36,15 @@ void main() {
           .setMockMethodCallHandler(channel, (call) async {
         expect(call.method, 'get');
         return <Object?, Object?>{
-          'Path': r'C:\Windows\system32;C:\Users\Sun\.mimocode\bin',
-          'USERNAME': 'Sun',
+          'Path': r'C:\Windows\system32;C:\Users\me\.local\bin',
+          'USERNAME': 'me',
         };
       });
 
       final env = await FreshEnvironment.read();
 
       expect(env, isNotNull);
-      expect(env!['USERNAME'], 'Sun');
+      expect(env!['USERNAME'], 'me');
       // read() canonicalizes the PATH key's spelling against the
       // host's own launch environment (Path on Windows, PATH on
       // POSIX CI), so look the var up case-insensitively.
@@ -52,7 +52,7 @@ void main() {
           env.entries.where((e) => e.key.toLowerCase() == 'path').single.value;
       expect(
         pathValue,
-        contains(r'C:\Users\Sun\.mimocode\bin'),
+        contains(r'C:\Users\me\.local\bin'),
         reason: 'the whole point of the channel: a PATH entry added '
             'after app launch must be visible to the next spawn',
       );
@@ -88,8 +88,8 @@ void main() {
         // The launch PATH entry dedupes against the fresh one
         // (case-insensitively), so the merged value is exactly the
         // fresh one — proving the replacement, not the merge.
-        {'Path': r'C:\Windows\system32', 'Home': r'C:\Users\Sun'},
-        {'PATH': r'c:\windows\SYSTEM32', 'HOME': r'C:\Users\Sun'},
+        {'Path': r'C:\Windows\system32', 'Home': r'C:\Users\me'},
+        {'PATH': r'c:\windows\SYSTEM32', 'HOME': r'C:\Users\me'},
       );
 
       expect(result.keys, containsAll(<String>['PATH', 'HOME']));

@@ -104,7 +104,7 @@ Future<void> runVariant(WidgetTester tester,
       await Future<void>.delayed(const Duration(seconds: 5));
 
       // 2. Launch the NATIVE binary the user's shell resolves.
-      writeInput(utf8.encode('/home/s1/.opencode/bin/opencode\r'));
+      writeInput(utf8.encode('/home/u1/.opencode/bin/opencode\r'));
 
       // 3. Variant B/C: answer the capability query like the app.
       if (answerKitty && !viaEngine) {

@@ -184,15 +184,15 @@ void main() {
 
     test('Windows drive path → returned as-is', () {
       expect(
-        extract(r'PowerShell - C:\Users\qisha\src\octodo'),
-        r'C:\Users\qisha\src\octodo',
+        extract(r'PowerShell - C:\Users\me\src\octodo'),
+        r'C:\Users\me\src\octodo',
       );
     });
 
     test('Windows drive path with forward slashes → returned as-is', () {
       expect(
-        extract('PowerShell - C:/Users/qisha/src/octodo'),
-        'C:/Users/qisha/src/octodo',
+        extract('PowerShell - C:/Users/me/src/octodo'),
+        'C:/Users/me/src/octodo',
       );
     });
 
@@ -212,7 +212,7 @@ void main() {
     });
 
     test('non-drive path → null', () {
-      expect(extract(r'PowerShell - home\qisha'), isNull);
+      expect(extract(r'PowerShell - home\me'), isNull);
     });
 
     test('wrong prefix → null (e.g. user overrode prompt)', () {
@@ -236,7 +236,7 @@ void main() {
       // The parser doesn't distinguish — both emit the same
       // "PowerShell - <path>" shape because the init script uses
       // that exact prefix for both versions.
-      expect(extract(r'PowerShell - C:\Users\qisha'), r'C:\Users\qisha');
+      expect(extract(r'PowerShell - C:\Users\me'), r'C:\Users\me');
     });
   });
 

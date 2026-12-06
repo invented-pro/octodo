@@ -315,7 +315,7 @@ class Surface extends ChangeNotifier {
   /// Uses [Surface.homePath] when available (the resolved `$HOME`).
   /// When `homePath` is null (WSL `$HOME` query timed out), falls back
   /// to a `/home/<user>` shape heuristic — exactly one path component
-  /// after `/home/` — so `/home/s1` matches but `/home/s1/src/x` does
+  /// after `/home/` — so `/home/u1` matches but `/home/u1/src/x` does
   /// not. This prevents every subdirectory under `/home/` from
   /// incorrectly triggering the `~` shortcut.
   static final RegExp _wslHomeShapeRe = RegExp(r'^/home/[^/]+$');

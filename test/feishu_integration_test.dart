@@ -765,7 +765,7 @@ void main() {
     bridge.outputController
         .add(utf8.encode('Flutter 3.47.9 • channel stable\r\n'));
     await Future<void>.delayed(const Duration(milliseconds: 10));
-    bridge.outputController.add(utf8.encode('PS C:\\Users\\Sun> '));
+    bridge.outputController.add(utf8.encode('PS C:\\Users\\me> '));
     await Future<void>.delayed(const Duration(milliseconds: 150));
 
     expect(sent.length, 1);
@@ -1181,7 +1181,7 @@ void main() {
     // missed it and the chat got the raw screen mirrored back —
     // layout noise and a partial reply while still thinking.
     final bridge = _RecordingBridge()
-      ..cwd = '/home/s1'
+      ..cwd = '/home/u1'
       ..altScreen = true
       ..wslDistro = 'Ubuntu'
       ..screenLines = [
@@ -1231,7 +1231,7 @@ void main() {
     // message must not fall into the plain byte-capture path (which
     // relayed spinner frames and torn fragments as text).
     final bridge = _RecordingBridge()
-      ..cwd = '/home/s1'
+      ..cwd = '/home/u1'
       ..altScreen = false // the stale flag
       ..wslDistro = 'Ubuntu'
       ..screenLines = [
@@ -2639,7 +2639,7 @@ void main() {
     // 4000 characters of output — more than one page.
     bridge.outputController
         .add(utf8.encode(List.filled(400, 'x' * 10).join('\n')));
-    bridge.outputController.add(utf8.encode('PS C:\\Users\\Sun> '));
+    bridge.outputController.add(utf8.encode('PS C:\\Users\\me> '));
     await Future<void>.delayed(const Duration(milliseconds: 120));
 
     expect(sent, isEmpty,
