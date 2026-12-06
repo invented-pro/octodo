@@ -1,7 +1,8 @@
 # Local AI integration plan (Octodo × flutter_edge_ai)
 
 Status: approved 2026-11-24. Phases 0 and 1 are built on branch `ai`.
-Phase 0's run on a device is still outstanding (section 3.5).
+Phase 0's checks 1 to 3 pass on Windows (`docs/ai-feasibility.md`);
+the macOS and Linux runs are still outstanding (section 3.5).
 
 The decisions are recorded in section 2. Upstream facts below were
 checked against the flutter_edge_ai documentation on 2026-11-24
@@ -223,6 +224,8 @@ Exit: checks 1–3 pass on Windows, macOS and Linux and load E2B, and
 the feasibility document is committed. If E2B does not load on a
 platform, Phase 0 stops there and the result is reported before any UI
 work.
+
+The Windows run of 2026-12-06 is recorded in `docs/ai-feasibility.md`.
 
 ## 4. Phase 1: the UI
 

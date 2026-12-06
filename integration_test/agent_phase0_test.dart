@@ -19,6 +19,11 @@
 // a second run starts where the first stopped. To measure one model
 // alone, name it: `--dart-define=OCTODO_AI_PHASE0_ONLY=gemma-4-e2b-it`.
 //
+// The report stays on the machine it was made on. It holds local paths
+// and the make of the machine, and the repository is public: what goes
+// into docs/ai-feasibility.md from it is the measurements and nothing
+// that identifies the machine.
+//
 // The models are measured in two passes. The first opens every model the
 // way the agent does and runs the probes; the second opens each file
 // again on the CPU and on the GPU in float32 for comparison, so a

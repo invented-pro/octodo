@@ -36,8 +36,8 @@ it honours `HTTPS_PROXY`, so a build on a network that reaches GitHub
 only through a proxy needs that variable set. Model downloads later do
 not depend on reaching huggingface.co: the model manager falls back to a
 mirror and checks every file against the catalog's SHA-256. Findings and
-measurements go into `docs/ai-feasibility.md`, which Phase 0 has not
-produced yet (docs/ai-integration-plan.md, section 3.5).
+measurements are in `docs/ai-feasibility.md`
+(docs/ai-integration-plan.md, section 3.5).
 
 ## Code style
 
