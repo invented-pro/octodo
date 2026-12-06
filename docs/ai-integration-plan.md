@@ -98,7 +98,8 @@ gains on each platform:
 - **Windows:** the framework's own plugin, `connectivity_plus`, and
   `jni` — a Java bridge that `path_provider` and `shared_preferences`
   pull in through their Android implementations; it is built whenever
-  the build machine has a JDK. Besides these, the engine's 23 DLLs.
+  the build machine has a JDK. Besides these, the engine's 23 DLLs,
+  which a Windows release package leaves out (section 2.5).
 - **macOS:** the framework's own plugin, `connectivity_plus`,
   `large_file_handler`, `shared_preferences_foundation` and
   `path_provider_foundation`.
@@ -145,6 +146,43 @@ Why:
    versions cannot be fixed remotely. This breakage is accepted; the
    updater is not changed.
 
+### 2.5 Storage and the engine's libraries
+
+Decided 2026-12-06, after the Phase 0 run on Windows
+(`docs/ai-feasibility.md`, section 4.5): the engine's 23 libraries are
+255 MB on disk against an app of 36 MB, and the feature is off by
+default.
+
+- **One folder.** Everything the agent downloads is kept in
+  `~/.config/Octodo/ai/`, beside the settings file and the logs:
+  `models/` holds the models and `engine/` the engine's libraries. The
+  framework is given a storage service of Octodo's
+  (`AgentFileSystemService`), so it stores models there rather than in
+  a folder of its own. Models that an earlier build of Octodo left in
+  the framework's folder are moved into Octodo's once.
+- **The engine is downloaded on first use** where the package would
+  otherwise carry it. A build made with
+  `--dart-define=OCTODO_AI_ENGINE_DOWNLOAD=true` expects the libraries
+  in `ai/engine/<platform>/<release>/`, and
+  `tool/strip_ai_engine.dart` takes them out of the build's output. The
+  app downloads the archive the first time the agent is enabled on a
+  machine, or from the engine's row in the Local AI panel, and says how
+  far it has got. The archive is the one the engine package's build
+  hook pins, checked against the same SHA-256
+  (`lib/src/agent/engine_bundle.dart`; a test reads the hook's own
+  source, so the two cannot drift apart unnoticed).
+- **Octodo's own host serves the archive first**, and the framework's
+  release on GitHub is the fallback, since GitHub is slow to reach on
+  some networks.
+- **Windows only, for now.** There the engine's packages open their
+  libraries by name alone, and one call puts Octodo's folder on the
+  path Windows searches for those (`engine_library_path.dart`), before
+  the engine is registered. Linux could do the same once a Linux build
+  proves the step. macOS cannot: a notarized app's Hardened Runtime
+  refuses libraries that were signed neither by Apple nor by the same
+  team, and a downloaded library is neither. Every macOS build carries
+  the libraries, as every build did before.
+
 ## 3. Phase 0: install the framework and models locally
 
 ### 3.1 Dependencies
@@ -184,10 +222,13 @@ Native Assets.
 
 The engine is registered in `main()` after settings load. No model is
 loaded at startup, so nothing changes for users who never enable the
-agent. Registration passes `maxDownloadRetries: 3` instead of the
-framework's default 10: a download is tried on the catalog's site and
-then on its mirror, and on a network that cannot reach huggingface.co
-at all the extra attempts only delay the mirror.
+agent. In a build that downloads the engine's libraries (section 2.5),
+nothing is registered until they are on the machine: the shell has them
+downloaded when the agent is on, and until then the dock says why a
+question cannot be asked. Registration passes `maxDownloadRetries: 3`
+instead of the framework's default 10: a download is tried on the
+catalog's site and then on its mirror, and on a network that cannot
+reach huggingface.co at all the extra attempts only delay the mirror.
 
 ### 3.4 Model manager
 
@@ -197,8 +238,8 @@ at all the extra attempts only delay the mirror.
   size-checked after download;
 - install, query, delete, and install from a file for offline
   machines;
-- model files stay where the framework puts them, so they survive app
-  updates.
+- model files live in `~/.config/Octodo/ai/models/` (section 2.5), so
+  they survive app updates.
 
 In Phase 0 the manager is reachable only from the drawer's "Local AI"
 panel, a standalone dialog. Since Phase 1 it is also where everything
@@ -300,11 +341,13 @@ own conversation and its own open or closed state.
   sidebar entry it is on. Deleting is the one button at the row's end,
   and it asks first.
 - **Local AI panel:** everything about the agent is decided here and the
-  Settings dialog has no Agent section. At the top sits the switch that
-  enables the agent (off by default). Installing, activating, deleting
-  and installing from a file are here too. Switching the agent off
-  closes every workspace's conversation and removes the shortcut and the
-  tab bars' button.
+  Settings dialog has no Agent section. At the top sit the switch that
+  enables the agent (off by default) and the engine's row, which says
+  where its libraries are and downloads them when the build leaves them
+  out (section 2.5). Installing, activating, deleting and installing
+  from a file are here too. Switching the agent off closes every
+  workspace's conversation and removes the shortcut and the tab bars'
+  button.
 
 ### 4.3 Session and tools
 
@@ -342,7 +385,14 @@ requires.
 - the dock: its keys, the space it takes, how the divider resizes it,
   how its reply reads, and that letting go of a selection copies it;
 - sessions of two workspaces: separate histories, each on its own panes;
-- model manager with a fake backend.
+- model manager with a fake backend;
+- the engine's download (section 2.5): the archive fetched from the
+  sites in order and kept only when it matches the pin, what a failure
+  and a cancellation leave behind, the runtime's states, the panel's
+  engine row, and the build script that takes the libraries out;
+- the pin against the engine package's own source;
+- where everything is kept, and the one-time move of models out of the
+  framework's folder.
 
 ### 4.5 Acceptance
 
@@ -459,20 +509,36 @@ Changes made after the first build of Phase 1, in use:
   which the engine does when it uninstalls the active one.
 - **The switch's help is two sentences.** It ended with "Off, the app
   behaves exactly as before", which the switch being off already says.
+- **Everything the agent downloads is in one folder of Octodo's**,
+  `~/.config/Octodo/ai/`: models and engine alike (section 2.5). They
+  were in folders of the framework's own.
+- **A Windows release package does not carry the engine.** The build is
+  made with `OCTODO_AI_ENGINE_DOWNLOAD=true`, and
+  `tool/strip_ai_engine.dart` takes the libraries out of its output,
+  which goes from 292.1 MB to 36.9 MB. The app downloads them the
+  first time the agent is enabled, from Octodo's host or from GitHub.
 
 Where the code is:
 
 | Piece | File |
 |---|---|
 | The dock: palette, reply area, command row, first-run model list | `lib/ui/agent/agent_dock.dart` |
-| The Local AI panel: the switch, models, probes | `lib/ui/agent/agent_panel.dart` |
+| The Local AI panel: the switch, the engine's row, models, probes | `lib/ui/agent/agent_panel.dart` |
 | The icon buttons of the dock and the panel | `lib/ui/agent/agent_icon_button.dart` |
 | The tab bars' Local AI button | `lib/src/terminal/pane_tree.dart`, `lib/src/terminal/terminal_workspace.dart` |
+| `AgentPaths`: where everything of the agent is kept | `lib/src/agent/agent_paths.dart` |
+| `AgentFileSystemService`: the framework's models, kept in Octodo's folder | `lib/src/agent/agent_file_system.dart` |
+| `EngineBundle`: the archive, its release and its pin | `lib/src/agent/engine_bundle.dart` |
+| `EngineFetcher`, `HttpEngineFetcher`: the download | `lib/src/agent/engine_fetcher.dart` |
+| `EngineInstaller`: checks the archive, unpacks it, puts it in place | `lib/src/agent/engine_installer.dart` |
+| Octodo's folder on Windows' library search path | `lib/src/agent/engine_library_path.dart` |
 | `AgentSession`, `AgentChat`, `AgentChatFactory` | `lib/src/agent/agent_session.dart` |
 | `AgentTerminalHost`, `TerminalBridge` | `lib/src/agent/terminal_bridge.dart` |
 | The three tools and the system instruction | `lib/src/agent/agent_tools.dart` |
 | `AgentBindings` | `lib/src/shortcuts/app_shortcuts.dart` |
 | The host over one workspace's focused pane, the agent of each workspace, the wiring | `lib/main.dart` (`_WorkspaceAgent`, `_AppShellAgentBridge`, `_initAgent`) |
+| `AgentRuntime`: the engine's states, the registration, the model manager | `lib/src/agent/agent_runtime.dart` |
+| The build scripts: the libraries taken out of a build; the archive fetched for Octodo's host | `tool/strip_ai_engine.dart`, `tool/engine_archive.dart` |
 
 ## 5. Later phases
 
@@ -504,6 +570,7 @@ existing behaviour. None is needed until these phases:
 |---|---|
 | Models download from huggingface.co, and an interrupted download restarts from zero. | Retry automatically; offer a mirror URL and install from a file. |
 | Small on-device models may produce weak commands. | Phase 0 measures answer and tool-call quality before any UI is built. |
+| The engine's download is slow, interrupted or refused (section 2.5). | Tried on Octodo's host and then on GitHub; one that brings in nothing for two minutes is given up for the next site. Nothing of a failed attempt is kept, the panel says why and offers it again. |
 | Machines without GPU acceleration run slower on CPU. | Measured in Phase 0; the busy indicator covers the wait. |
 | New plugin code has to build on all four targets. | Phase 0 check 1. |
 | macOS 12 and 13 users who take the update get an app that will not start. | Accepted (decision 5). |

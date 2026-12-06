@@ -216,7 +216,8 @@ jobs:
           flutter pub get
           flutter build windows --release `
             --build-name=$ver `
-            --build-number=$env:GITHUB_RUN_NUMBER
+            --build-number=$env:GITHUB_RUN_NUMBER `
+            --dart-define=OCTODO_AI_ENGINE_DOWNLOAD=true
 
           # Bundle the standalone update helper into the Release dir
           # so it ships inside the MSIX too — same rationale as
@@ -225,6 +226,16 @@ jobs:
           # in-place self-update needs a separate binary. Delegates to
           # tool/build_helper.dart so the dev and CI paths can't drift.
           dart run tool/build_helper.dart
+
+          # The on-device AI engine's libraries (255 MB) are not shipped:
+          # the app downloads them the first time the agent is enabled
+          # (docs/ai-integration-plan.md, section 2.5), as in the zip
+          # release.yml makes. The define above has the app expect them in
+          # its own folder; this takes them out of the build's output.
+          dart run tool/strip_ai_engine.dart
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not take the engine's libraries out (exit=$LASTEXITCODE)"
+          }
 
           # --build-windows false is MANDATORY. msix:create defaults
           # to re-running `flutter build windows` itself (see msix

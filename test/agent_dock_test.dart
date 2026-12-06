@@ -244,6 +244,7 @@ void main() {
     bool open = true,
     VoidCallback? onClose,
     ModelManager? models,
+    String? engineNotice,
     bool copyOnSelect = true,
   }) {
     return MaterialApp(
@@ -256,6 +257,7 @@ void main() {
             open: open,
             onClose: onClose ?? () {},
             models: models,
+            engineNotice: engineNotice,
             workspaceHeight: kWorkspaceHeight,
             copyOnSelect: copyOnSelect,
           ),
@@ -921,6 +923,31 @@ void main() {
     await settle(tester);
 
     expect(find.textContaining('replies show here'), findsNothing);
+    expect(find.textContaining('a reply', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('while the engine cannot be used, the area says that instead',
+      (tester) async {
+    final made = make([
+      [_Text('a reply')],
+    ]);
+    await tester.pumpWidget(
+      wrap(
+        made.session,
+        engineNotice: 'Downloading the on-device AI engine: 40 %',
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      find.textContaining('Downloading the on-device AI engine: 40 %'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('replies show here'), findsNothing);
+
+    // A reply is still shown over it.
+    await made.session.ask('hello');
+    await settle(tester);
     expect(find.textContaining('a reply', findRichText: true), findsOneWidget);
   });
 

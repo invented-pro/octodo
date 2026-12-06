@@ -2,13 +2,18 @@
 // panel that shows it (the Settings dialog does not).
 
 import 'dart:async';
+import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_edge_ai/flutter_edge_ai.dart' show CancelToken;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octodo/src/agent/agent_models.dart';
+import 'package:octodo/src/agent/agent_runtime.dart';
+import 'package:octodo/src/agent/engine_bundle.dart';
+import 'package:octodo/src/agent/engine_installer.dart';
 import 'package:octodo/src/agent/model_manager.dart';
 import 'package:octodo/src/settings/setting.dart';
 import 'package:octodo/src/settings/settings_catalog.dart';
@@ -19,6 +24,9 @@ import 'package:octodo/src/theme/palettes.dart';
 import 'package:octodo/ui/agent/agent_icon_button.dart';
 import 'package:octodo/ui/agent/agent_panel.dart';
 import 'package:octodo/ui/settings/chrome/settings_row.dart';
+import 'package:path/path.dart' as p;
+
+import 'agent_engine_fakes.dart';
 
 /// In-memory [SettingsStore], as the other settings widget tests use.
 class _InMemoryStore implements SettingsStore {
@@ -112,6 +120,20 @@ class _Store implements AgentModelStore {
 
 const _e2bFile = 'gemma-4-E2B-it.litertlm';
 const _e4bFile = 'gemma-4-E4B-it.litertlm';
+
+/// A runtime that notes what the panel asks of its engine and does
+/// nothing: for the wiring of the engine row's buttons.
+class _SpyRuntime extends AgentRuntime {
+  _SpyRuntime({required super.installer, required super.register})
+    : super.forTest();
+
+  int downloads = 0;
+
+  @override
+  Future<void> downloadEngine() async {
+    downloads++;
+  }
+}
 
 Widget _wrap(Widget child) => MaterialApp(
   theme: buildAppTheme(palette: AppPalettes.byId('catppuccin-mocha')),
@@ -465,6 +487,199 @@ void main() {
       await tester.pump();
       expect(hoverTint, findsNothing);
       await mouse.removePointer();
+    });
+  });
+
+  group('the engine row', () {
+    late _InMemoryStore store;
+    late Directory root;
+
+    /// An archive that does not compress, so its size is something to
+    /// show: 4 MB. Built once: no test changes it.
+    late final Uint8List bytes = engineArchive({
+      'LiteRtLm.dll': noisyBytes(4000000, 1),
+    });
+
+    /// The archive's length as the models' sizes are written: `4 MB`.
+    late final String size = formatAgentModelSize(bytes.length);
+
+    late EngineBundle bundle;
+    late FakeFetcher fetcher;
+    late EngineInstaller installer;
+    late _Store modelStore;
+
+    final site = kAgentEngineSites.last;
+
+    setUp(() {
+      store = _InMemoryStore();
+      SettingsRuntime.instance = SettingsRuntime.create(
+        store: store,
+        catalog: SettingsCatalog(),
+        hostActions: SettingsHostActions(
+          revealInFileManager: (_) {},
+          openInExternalEditor: (_) {},
+          restartApp: () {},
+        ),
+      );
+      root = Directory.systemTemp.createTempSync('octodo_agent_panel_test');
+      fetcher = FakeFetcher();
+      bundle = EngineBundle(
+        releaseTag: 'native-v-test',
+        platform: 'windows_x86_64',
+        archiveBytes: bytes.length,
+        sha256: sha256.convert(bytes).toString(),
+        mainLibrary: 'LiteRtLm.dll',
+      );
+      installer = EngineInstaller(
+        directory: Directory(p.join(root.path, 'engine', 'native-v-test')),
+        bundle: bundle,
+        fetcher: fetcher,
+        sites: [site],
+      );
+      modelStore = _Store();
+    });
+
+    tearDown(() {
+      SettingsRuntime.instance = null;
+      root.deleteSync(recursive: true);
+    });
+
+    /// A runtime whose engine is this test's to download.
+    AgentRuntime runtime() => AgentRuntime.forTest(
+      installer: installer,
+      register: (_) async => ModelManager(store: modelStore),
+    );
+
+    /// Has the one site serve the pinned archive.
+    void serve() => fetcher.serving[FakeFetcher.key(site, bundle)] = bytes;
+
+    /// Shows the panel over a runtime whose engine is this test's to
+    /// download ([of], or one made for the test), and hands it back.
+    Future<AgentRuntime> showEnginePanel(
+      WidgetTester tester, {
+      AgentRuntime? of,
+    }) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final rt = of ?? runtime();
+      await tester.pumpWidget(
+        _wrap(
+          AgentPanel(
+            modelsWhenReady: () => rt.modelsWhenReady,
+            runtime: rt,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return rt;
+    }
+
+    /// Waits, by real time, until [done]; the download changes real
+    /// files, which the test's clock does not move.
+    Future<void> until(FutureOr<bool> Function() done) async {
+      for (var i = 0; i < 1000; i++) {
+        if (await done()) return;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    Finder engineRow() => find.byWidgetPredicate(
+      (w) =>
+          w is SettingsCardRow &&
+          w.title == 'flutter_edge_ai with the LiteRT-LM engine',
+    );
+
+    String engineSubtitle(WidgetTester tester) =>
+        tester.widget<SettingsCardRow>(engineRow()).subtitle!;
+
+    testWidgets('offers the engine when it is not on the machine',
+        (tester) async {
+      await showEnginePanel(tester);
+
+      expect(
+        engineSubtitle(tester),
+        'Not on this machine yet. A $size download, made when the agent '
+        'is switched on.',
+      );
+      expect(find.byTooltip('Download the engine ($size)'), findsOneWidget);
+      // The models need the engine: none are listed yet.
+      expect(find.text('MODELS'), findsNothing);
+    });
+
+    testWidgets('the download button asks the runtime for the engine',
+        (tester) async {
+      final spy = _SpyRuntime(
+        installer: installer,
+        register: (_) async => ModelManager(store: modelStore),
+      );
+      await showEnginePanel(tester, of: spy);
+
+      await tester.tap(find.byTooltip('Download the engine ($size)'));
+      await tester.pump();
+
+      expect(spy.downloads, 1);
+    });
+
+    testWidgets(
+        'a download puts the engine on the machine, and the models follow',
+        (tester) async {
+      serve();
+      final rt = await showEnginePanel(tester);
+
+      // The download changes real files, so it runs on real time. A
+      // button's press would keep it on the test's clock.
+      await tester.runAsync(rt.downloadEngine);
+      await tester.pumpAndSettle();
+
+      expect(installer.isInstalled, isTrue);
+      expect(find.text('MODELS'), findsOneWidget);
+      expect(engineSubtitle(tester), startsWith('Registered.'));
+      expect(find.byTooltip('Download the engine ($size)'), findsNothing);
+    });
+
+    testWidgets('shows the download, and its button stops it',
+        (tester) async {
+      fetcher.gate = Completer<void>();
+      serve();
+      final rt = await showEnginePanel(tester);
+
+      await tester.runAsync(() async {
+        // Half way in, where the fetcher waits.
+        unawaited(rt.downloadEngine());
+        await until(() async => (rt.engineProgress ?? 0) >= 0.5);
+      });
+      await tester.pumpAndSettle();
+      expect(engineSubtitle(tester), 'Downloading… 50 %');
+      final stop = find.byTooltip('Cancel the download of the engine');
+      expect(stop, findsOneWidget);
+
+      // The press is plain code; the download then ends on real time.
+      await tester.tap(stop);
+      await tester.runAsync(() async {
+        fetcher.gate!.complete();
+        await until(() async => rt.engineState == AgentEngineState.missing);
+      });
+      await tester.pumpAndSettle();
+
+      expect(installer.isInstalled, isFalse);
+      expect(engineSubtitle(tester), contains('Not on this machine yet'));
+    });
+
+    testWidgets('a failed download says why, and offers to try again',
+        (tester) async {
+      // Nothing is served: every site fails.
+      final rt = await showEnginePanel(tester);
+
+      await tester.runAsync(rt.downloadEngine);
+      await tester.pumpAndSettle();
+
+      expect(rt.engineState, AgentEngineState.failed);
+      expect(engineSubtitle(tester), startsWith('The engine could not be'));
+      expect(engineSubtitle(tester), contains('HTTP 404'));
+      expect(
+        find.byTooltip('Try the engine again ($size)'),
+        findsOneWidget,
+      );
     });
   });
 }

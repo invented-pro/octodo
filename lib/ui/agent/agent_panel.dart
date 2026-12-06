@@ -3,10 +3,11 @@
 // agent is decided here and nowhere else: the switch that enables it,
 // the model picker (a row is clicked to choose its model, and install
 // and delete are its buttons), and the developer
-// page of docs/ai-integration-plan.md, section 3.4: the engine's state,
-// the probes of `agent_probe.dart`, install-from-file and the output
-// log. Its buttons are icons, and their words are in their tooltips
-// (`AgentIconButton`).
+// page of docs/ai-integration-plan.md, section 3.4: the engine's row,
+// which says where the engine's libraries are and downloads them when
+// the build leaves them out; the probes of `agent_probe.dart`;
+// install-from-file; and the output log. Its buttons are icons, and
+// their words are in their tooltips (`AgentIconButton`).
 //
 // Phase 0 uses it to install the picker's models, to switch between
 // them and to run the probes by hand; "Copy JSON" puts the
@@ -32,6 +33,7 @@ import 'package:path/path.dart' as p;
 import '../../src/agent/agent_models.dart';
 import '../../src/agent/agent_probe.dart';
 import '../../src/agent/agent_runtime.dart';
+import '../../src/agent/engine_installer.dart' show EngineInstallException;
 import '../../src/agent/model_manager.dart';
 import '../../src/settings/settings_runtime.dart';
 import '../../src/theme/palette_context.dart';
@@ -64,11 +66,19 @@ enum ProbeTarget {
 }
 
 class AgentPanel extends StatefulWidget {
-  const AgentPanel({super.key, this.modelsWhenReady = _engineModels});
+  const AgentPanel({
+    super.key,
+    this.modelsWhenReady = _engineModels,
+    this.runtime,
+  });
 
   /// Where the panel gets the model manager once the engine is
   /// registered: the engine's own, unless a test brings another.
   final Future<ModelManager> Function() modelsWhenReady;
+
+  /// The runtime the engine's row is about. The app's, unless a test
+  /// brings one whose engine it can download without a network.
+  final AgentRuntime? runtime;
 
   static Future<ModelManager> _engineModels() =>
       AgentRuntime.instance.modelsWhenReady;
@@ -80,7 +90,14 @@ class AgentPanel extends StatefulWidget {
 class _AgentPanelState extends State<AgentPanel> {
   static const _probe = AgentProbe();
 
+  AgentRuntime get _runtime => widget.runtime ?? AgentRuntime.instance;
+
   ModelManager? _models;
+
+  /// A read of the models is under way, so the runtime's next word
+  /// does not start another.
+  bool _attaching = false;
+
   Object? _engineError;
   String? _activePath;
   ProbeTarget _target = ProbeTarget.agentDefault;
@@ -105,24 +122,44 @@ class _AgentPanelState extends State<AgentPanel> {
   @override
   void initState() {
     super.initState();
+    _runtime.addListener(_onEngineChanged);
     _attach();
   }
 
+  /// Reads the models once the engine is registered.
   Future<void> _attach() async {
+    if (_attaching) return;
+    _attaching = true;
     try {
       final models = await widget.modelsWhenReady();
       if (!mounted) return;
       models.addListener(_onModelsChanged);
-      setState(() => _models = models);
+      setState(() {
+        _models = models;
+        _engineError = null;
+      });
       await models.refresh();
       await _readActivePath();
     } catch (e) {
       if (mounted) setState(() => _engineError = e);
+    } finally {
+      _attaching = false;
     }
   }
 
   void _onModelsChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// The engine's row follows the runtime. So does everything else
+  /// that needs the engine: once it is registered, the models are read.
+  void _onEngineChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (_runtime.engineState == AgentEngineState.present &&
+        _models == null) {
+      _attach();
+    }
   }
 
   /// Reads where the active model is and shows it. Rebuilds: the last
@@ -146,6 +183,7 @@ class _AgentPanelState extends State<AgentPanel> {
 
   @override
   void dispose() {
+    _runtime.removeListener(_onEngineChanged);
     _models?.removeListener(_onModelsChanged);
     _promptController.dispose();
     _fileController.dispose();
@@ -207,27 +245,106 @@ class _AgentPanelState extends State<AgentPanel> {
     );
   }
 
+  /// The engine's row. A build that carries its libraries registers
+  /// them as the app starts. One that leaves them out (the Windows
+  /// release package) has the row say so until they are downloaded:
+  /// from its button, or by the shell when the agent is switched on.
   Widget _engineRow() {
+    final palette = context.palette;
+    final runtime = _runtime;
+    final models = _models;
     final error = _engineError;
-    final active = _models?.activeModel;
+    Widget trailing = const SizedBox.shrink();
     final String subtitle;
-    if (error != null) {
-      subtitle = 'The engine could not be registered: $error';
-    } else if (_models == null) {
-      subtitle = 'Registering the engine…';
-    } else if (active == null) {
-      subtitle = 'Registered. No agent model is active.';
-    } else {
-      final path = _activePath;
-      subtitle = 'Registered. Active model: ${active.displayName}'
-          '${path == null ? '' : '\n$path'}';
+    switch (runtime.engineState) {
+      case AgentEngineState.missing:
+        subtitle =
+            'Not on this machine yet. A ${_engineSize()} download, made '
+            'when the agent is switched on.';
+        trailing = AgentIconButton(
+          icon: Icons.download_outlined,
+          tooltip: 'Download the engine (${_engineSize()})',
+          color: palette.accentBlue,
+          onPressed: _downloadEngine,
+        );
+      case AgentEngineState.downloading:
+        subtitle = 'Downloading… ${_engineProgress(runtime)}';
+        trailing = AgentIconButton(
+          icon: Icons.close,
+          tooltip: 'Cancel the download of the engine',
+          color: palette.textSecondary,
+          onPressed: runtime.cancelEngineDownload,
+        );
+      case AgentEngineState.failed:
+        final failure = runtime.engineError;
+        subtitle = failure is EngineInstallException
+            ? 'The engine could not be downloaded. $failure'
+            : 'The engine could not be registered: $failure';
+        if (runtime.engineDownloads) {
+          trailing = AgentIconButton(
+            icon: Icons.download_outlined,
+            tooltip: 'Try the engine again (${_engineSize()})',
+            color: palette.accentBlue,
+            onPressed: _downloadEngine,
+          );
+        }
+      case AgentEngineState.checking:
+        subtitle = 'Looking for the engine…';
+      case AgentEngineState.present:
+        final active = models?.activeModel;
+        if (error != null) {
+          subtitle = 'The engine could not be registered: $error';
+        } else if (models == null) {
+          subtitle = 'Registering the engine…';
+        } else if (active == null) {
+          subtitle = 'Registered. No agent model is active.';
+        } else {
+          final path = _activePath;
+          subtitle = 'Registered. Active model: ${active.displayName}'
+              '${path == null ? '' : '\n$path'}';
+        }
     }
     return SettingsCardRow(
       leadingIcon: Icons.memory_outlined,
       title: 'flutter_edge_ai with the LiteRT-LM engine',
       subtitle: subtitle,
-      trailing: const SizedBox.shrink(),
+      trailing: trailing,
     );
+  }
+
+  /// The engine's archive, written as the models' sizes are.
+  String _engineSize() {
+    final bytes = _runtime.engineArchiveBytes;
+    return bytes == null ? '' : formatAgentModelSize(bytes);
+  }
+
+  String _engineProgress(AgentRuntime runtime) {
+    final fraction = runtime.engineProgress;
+    return fraction != null
+        ? '${(fraction * 100).round()} %'
+        : '${formatAgentModelSize(runtime.engineReceived)} '
+              'of ${_engineSize()}';
+  }
+
+  /// Downloads the engine and says in the output how that went.
+  Future<void> _downloadEngine() async {
+    final runtime = _runtime;
+    _append('Downloading the engine');
+    await runtime.downloadEngine();
+    if (!mounted) return;
+    switch (runtime.engineState) {
+      case AgentEngineState.present:
+        _append('Downloading the engine: done');
+      case AgentEngineState.missing:
+        _append('Downloading the engine: cancelled');
+      case AgentEngineState.failed:
+        _append(
+          'Downloading the engine failed: ${runtime.engineError}',
+        );
+      case AgentEngineState.checking:
+      case AgentEngineState.downloading:
+        break;
+    }
   }
 
   /// The MODELS card's rows. Each row is told whether it sits at an
@@ -655,7 +772,7 @@ class _AgentPanelState extends State<AgentPanel> {
       return;
     }
     setState(() => _running = true);
-    final runtime = AgentRuntime.instance;
+    final runtime = _runtime;
     final target = _target;
     final watch = Stopwatch()..start();
     try {

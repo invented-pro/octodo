@@ -147,7 +147,9 @@ resize it, and double-click the line to reset. Each workspace keeps its own
 conversation. A command the agent proposes runs at once; its row shows the
 command while it runs, and `Esc` there stops the agent's turn. Its buttons
 are icons, and each says what it does in a tooltip. Selecting text in its
-reply copies it, as in a terminal.
+reply copies it, as in a terminal. The Windows package leaves out the engine's
+libraries (255 MB): they are downloaded the first time the agent is switched on,
+and everything the agent downloads is kept under `~/.config/Octodo/ai/`.
 
 ### Panes (Splitting & Focus)
 

@@ -9,6 +9,7 @@ import 'package:flex_color_picker/flex_color_picker.dart';
 import 'package:flutter_alacritty/flutter_alacritty.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:window_manager/window_manager.dart';
+import 'src/agent/agent_models.dart';
 import 'src/agent/agent_runtime.dart';
 import 'src/agent/agent_session.dart';
 import 'src/agent/model_manager.dart';
@@ -682,11 +683,13 @@ class _AppShellState extends State<AppShell>
     }
   }
 
-  /// Wire the local AI agent: follow its switch, and keep the model
-  /// manager once the engine is registered. The sessions are made per
+  /// Wire the local AI agent: follow its switch, keep the model manager
+  /// once the engine is registered, and see to the engine's libraries
+  /// when the build leaves them out. The sessions are made per
   /// workspace as the dock is opened in each ([_agentFor]).
   void _initAgent() {
     final runtime = SettingsRuntime.instance;
+    AgentRuntime.instance.addListener(_onAgentEngine);
     _agentEnabledSub = runtime.store
         .watch<bool>(runtime.catalog.agent.enabled)
         .listen((on) {
@@ -697,6 +700,11 @@ class _AppShellState extends State<AppShell>
             for (final entry in _workspaces) {
               _disposeAgentOf(entry);
             }
+          } else {
+            // On: a download the user stopped is the shell's to start
+            // again.
+            _engineDownloadStopped = false;
+            _downloadEngineIfNeeded();
           }
           setState(() {});
         });
@@ -711,16 +719,77 @@ class _AppShellState extends State<AppShell>
           if (mounted) setState(() => _agentCopyOnSelect = on);
         });
     unawaited(_attachAgentModels());
+    // The agent may be on already, on a machine that has yet to see the
+    // engine.
+    _downloadEngineIfNeeded();
   }
 
   Future<void> _attachAgentModels() async {
+    if (_agentModelsAttaching) return;
+    _agentModelsAttaching = true;
     try {
       final models = await AgentRuntime.instance.modelsWhenReady;
       if (!mounted) return;
       setState(() => _agentModels = models);
     } catch (_) {
-      // The engine could not be registered. The Local AI panel says
-      // why; a question then fails with the same error.
+      // The engine is not registered, and its state says why: not on
+      // this machine yet, or it could not be. A question then fails
+      // with the same error.
+    } finally {
+      _agentModelsAttaching = false;
+    }
+  }
+
+  /// Downloads the engine when the agent is on and this build's engine
+  /// is not on the machine: that is its first use. A download the user
+  /// stopped stays stopped.
+  void _downloadEngineIfNeeded() {
+    final engine = AgentRuntime.instance;
+    if (_agentEnabled &&
+        !_engineDownloadStopped &&
+        engine.engineState == AgentEngineState.missing) {
+      unawaited(engine.downloadEngine());
+    }
+  }
+
+  /// The engine's state moved. The models are read once it is
+  /// registered, the docks say what the state is, and a download that
+  /// was cancelled is not started again.
+  void _onAgentEngine() {
+    if (!mounted) return;
+    final state = AgentRuntime.instance.engineState;
+    if (_lastEngineState == AgentEngineState.downloading &&
+        state == AgentEngineState.missing) {
+      _engineDownloadStopped = true;
+    }
+    _lastEngineState = state;
+    if (state == AgentEngineState.present && _agentModels == null) {
+      unawaited(_attachAgentModels());
+    }
+    setState(() {});
+  }
+
+  /// What a dock says of the engine while it cannot be used, or nothing
+  /// when it can.
+  String? _agentEngineNotice() {
+    final engine = AgentRuntime.instance;
+    switch (engine.engineState) {
+      case AgentEngineState.missing:
+        return 'The on-device AI engine is not on this machine yet. It '
+            'is downloaded when the agent is switched on, or from the '
+            'Local AI panel.';
+      case AgentEngineState.downloading:
+        final fraction = engine.engineProgress;
+        final far = fraction == null
+            ? '${formatAgentModelSize(engine.engineReceived)} so far'
+            : '${(fraction * 100).round()} %';
+        return 'Downloading the on-device AI engine: $far';
+      case AgentEngineState.failed:
+        return 'The on-device AI engine could not be put on this '
+            'machine. The Local AI panel says why, and has it again.';
+      case AgentEngineState.checking:
+      case AgentEngineState.present:
+        return null;
     }
   }
 
@@ -1129,6 +1198,15 @@ class _AppShellState extends State<AppShell>
   /// (`_WorkspaceEntry.agent`); the model manager arrives when the
   /// engine is registered.
   ModelManager? _agentModels;
+
+  /// Whether a read of the models is under way.
+  bool _agentModelsAttaching = false;
+
+  /// The engine's state as this shell last saw it, and whether the user
+  /// stopped its download: the shell then leaves it to the Local AI
+  /// panel's button until the agent is switched off and on.
+  AgentEngineState? _lastEngineState;
+  bool _engineDownloadStopped = false;
 
   /// Rebuilds when `agent.enabled` flips, so the merged binding map,
   /// the tab bars' buttons and the docks follow the switch.
@@ -1790,6 +1868,7 @@ class _AppShellState extends State<AppShell>
   @override
   void dispose() {
     _shortcutsEnabledSub?.cancel();
+    AgentRuntime.instance.removeListener(_onAgentEngine);
     _agentEnabledSub?.cancel();
     _agentCopyOnSelectSub?.cancel();
     for (final entry in _workspaces) {
@@ -1997,6 +2076,7 @@ class _AppShellState extends State<AppShell>
               onClose: () => _closeAgentPanel(entry),
               workspaceHeight: height,
               models: _agentModels,
+              engineNotice: _agentEngineNotice(),
               copyOnSelect: _agentCopyOnSelect,
             ),
         ],

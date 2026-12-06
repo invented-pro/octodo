@@ -20,7 +20,9 @@ Three findings bear on what comes next:
 
 - **Size.** The engine's 23 libraries are 255 MB on disk, against an
   app of 36 MB. A build with the engine comes to about 290 MB before
-  compression, eight times what it was.
+  compression, eight times what it was. Since the run, a Windows
+  release package leaves them out and the app downloads them on first
+  use (plan, section 2.5).
 - **Figures.** Phi-4 Mini altered two of the five values in its copy
   check on each of the three targets. An agent that proposes commands
   has to carry numbers unchanged.
@@ -114,6 +116,14 @@ known. At the rate above the largest, Phi-4 Mini at 3.91 GB, would take
 about half an hour. That is an estimate from one 345 MB download, not a
 measurement, and the plan's risk table notes that an interrupted
 download starts again from zero.
+
+The engine's own archive, 95.5 MB from the framework's release on
+GitHub, is fetched from Octodo's own host first, with GitHub as the
+fallback, since GitHub is slow to reach on some networks (plan,
+section 2.5). It was not downloaded in full for this record, so its
+checksum against what GitHub serves today is not verified. What is
+verified is the pin the build hook checks, which the test suite reads
+from the hook's own source.
 
 ### 4.2 Start-up and first load
 
@@ -228,6 +238,13 @@ files, so it gains less than that. The engine's own archive of the same
 libraries is that download of about 95 MB, which is a guide to what the
 installer gains. That has not been measured either.
 
+Since the run, a Windows release package no longer carries the
+libraries (plan, section 2.5): the app downloads the archive the first
+time the agent is enabled. A release build made as the package is made
+now, with the libraries taken out, was 36.9 MB in 45 files, against
+292.1 MB in 68 with them. The app is back at about the size it had on
+2026-09-11.
+
 ## 5. What the models answered
 
 The three numbers in a cell are for the three targets, in the order of
@@ -290,10 +307,10 @@ the others did not.
    The plan's risk table lists weak commands from small models; altered
    figures are one way that would show. Both are out of the picker now.
 5. **Float32 on the GPU gains nothing.** It was slower for every model.
-6. **The package grows about eight times on disk,** from 36 MB to about
-   290 MB, for a feature that is off by default. Whether to accept
-   that, or to have the engine's libraries downloaded on first use as
-   the models are, is a decision the plan has not taken.
+6. **The package grew about eight times on disk,** from 36 MB to about
+   290 MB, for a feature that is off by default. It is since decided
+   that a Windows release package leaves the libraries out and the app
+   downloads them on first use (plan, section 2.5).
 
 ## 7. What is not measured
 

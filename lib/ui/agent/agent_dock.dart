@@ -77,6 +77,7 @@ class AgentDock extends StatefulWidget {
     required this.onClose,
     required this.workspaceHeight,
     this.models,
+    this.engineNotice,
     this.copyOnSelect = true,
   });
 
@@ -96,6 +97,12 @@ class AgentDock extends StatefulWidget {
   /// The model manager, once the engine is registered. With no model
   /// active it lists the models to install.
   final ModelManager? models;
+
+  /// What the shell says of the engine while it cannot be used: being
+  /// downloaded, still to be, or failed. It shows in the reply area in
+  /// place of the hint, since nothing can be asked until the engine is
+  /// on this machine.
+  final String? engineNotice;
 
   /// Whether letting go of a selection in the reply puts it on the
   /// clipboard, as a terminal does. The shell feeds it the terminal's
@@ -452,10 +459,13 @@ class AgentDockState extends State<AgentDock>
         ],
       );
     } else {
+      // What the shell says of the engine comes before the hint:
+      // nothing can be asked until the engine is on this machine.
       body = Text(
-        'The agent\'s replies show here.\n'
-        'Drag the line above to resize the area; double-click it to '
-        'reset.',
+        widget.engineNotice ??
+            'The agent\'s replies show here.\n'
+                'Drag the line above to resize the area; double-click it '
+                'to reset.',
         style: TextStyle(
           color: _green(palette, palette.textMuted, amount: 0.45),
           fontSize: 12,
