@@ -5,9 +5,10 @@ the plan's exit criterion asks for are still to do. The plan is
 `docs/ai-integration-plan.md`; its section 3.5 says what had to be
 measured, and this is the record of it.
 
-Phi-4 Mini and Qwen 2.5 1.5B were in the picker for this run and have
-been taken out of it since, as obsolete (plan, section 2.2). Their rows
-stay in the tables: they are the record of what was measured.
+Phi-4 Mini, Qwen 2.5 1.5B and Qwen3 0.6B were in the picker for this run
+and have been taken out of it since (plan, section 2.2): the first two
+as obsolete, the third as too weak. Their rows stay in the tables: they
+are the record of what was measured.
 
 ## 1. Summary
 
@@ -274,7 +275,8 @@ The models differ in the copy check and in the one-sentence answers:
   on all three targets. Reading the pane, it replied `7391` in 0.14 s.
 - **Qwen3 0.6B** is the fastest and the least steady. Opened as the
   agent opens it, it gave the elapsed seconds as the deploy time, hence
-  its 4. On the CPU it called git stash a feature of GitHub.
+  its 4. On the CPU it called git stash a feature of GitHub. It is out
+  of the picker since, as too weak (plan, section 2.2).
 - **Qwen 2.5 1.5B** scored 5 with a reply that strings the values
   together rather than naming them. On the CPU it got two of the five:
   it rewrote the date, named the wrong command and left out the

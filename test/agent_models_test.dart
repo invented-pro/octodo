@@ -4,15 +4,14 @@ import 'package:octodo/src/agent/agent_models.dart';
 
 /// The picker is only as good as its source: every entry must still be
 /// a variant of the engine's catalog. A flutter_edge_ai_litertlm upgrade
-/// that drops or renames one of the three fails here, not at a user's
+/// that drops or renames one of the two fails here, not at a user's
 /// first download (docs/ai-integration-plan.md, section 2.2).
 void main() {
   group('AgentModel', () {
-    test('offers the three models of the plan, E2B first and default', () {
+    test('offers the two models of the plan, E2B first and default', () {
       expect(AgentModel.all.map((m) => m.id), [
         'gemma-4-e2b-it',
         'gemma-4-e4b-it',
-        'qwen3-0.6b',
       ]);
       expect(AgentModel.defaultModel.id, 'gemma-4-e2b-it');
       expect(
@@ -46,12 +45,6 @@ void main() {
       expect(e4b.fileName, 'gemma-4-E4B-it.litertlm');
       expect(e4b.file.sizeBytes, 3659530240);
       expect(e4b.toolCalls, AgentToolCallMode.native);
-
-      final qwen3 = AgentModel.byId('qwen3-0.6b')!;
-      expect(qwen3.displayName, 'Qwen3 0.6B');
-      expect(qwen3.fileName, 'Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm');
-      expect(qwen3.file.sizeBytes, 344671744);
-      expect(qwen3.toolCalls, AgentToolCallMode.prompt);
     });
 
     test('every entry downloads without a Hugging Face token', () {
@@ -84,7 +77,7 @@ void main() {
     });
 
     test('finds a model by id or by installed file name', () {
-      expect(AgentModel.byId('qwen3-0.6b')?.displayName, 'Qwen3 0.6B');
+      expect(AgentModel.byId('gemma-4-e4b-it')?.displayName, 'Gemma 4 E4B');
       expect(AgentModel.byId('gemma-3-1b-it'), isNull);
       expect(AgentModel.byFileName('gemma-4-E4B-it.litertlm')?.id,
           'gemma-4-e4b-it');

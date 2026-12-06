@@ -48,23 +48,27 @@ only; llama.cpp would replace it, never run next to it.
 
 ### 2.2 Models
 
-Three models are offered in the picker, all on the `.litertlm` engine
-and all installable without a Hugging Face token.
+Two models are offered in the picker, both on the `.litertlm` engine
+and both installable without a Hugging Face token.
 
 | Model | Download | Upstream desktop status | Tool calls |
 |---|---|---|---|
 | Gemma 4 E2B (default) | 2.59 GB | verified on macOS, Windows x64, Linux x64 | native tool-call tokens |
 | Gemma 4 E4B | 3.66 GB | GPU documented, CPU never run | native tool-call tokens |
-| Qwen3 0.6B | 345 MB | CPU documented, GPU never run | parsed from reply text |
 
 On Linux arm64 only Gemma 4 E2B has any record (documented, GPU and
-CPU); the other two have never been run there.
+CPU); E4B has never been run there.
 
 E2B is the default because it is the only model with recorded runs on
 all three desktop platforms and the only one verified on CPU.
 
 Left out of v1:
 
+- **Qwen3 0.6B** (345 MB): offered until 2026-12-06, and out since as
+  too weak. The Phase 0 run on Windows had already found it the least
+  steady of the five: it gave one value as another in a copy check
+  and, on the CPU, called `git stash` a feature of GitHub
+  (`docs/ai-feasibility.md`, section 5).
 - **Phi-4 Mini Instruct** (3.91 GB) and **Qwen 2.5 1.5B Instruct**
   (1.60 GB): in the plan until 2026-12-06, and obsolete since. The
   Phase 0 run on Windows had also shown Phi-4 Mini altering figures in
@@ -79,7 +83,7 @@ Left out of v1:
 - Everything else in the registry: no function calling.
 
 The picker list is generated from the framework's catalog and
-filtered to these three.
+filtered to these two.
 
 ### 2.3 Package versions
 

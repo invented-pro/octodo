@@ -1,13 +1,13 @@
 // The models Octodo's on-device agent offers.
 //
-// Exactly three, decided in docs/ai-integration-plan.md (section 2.2).
+// Exactly two, decided in docs/ai-integration-plan.md (section 2.2).
 // Each is one build of the engine's own catalog
 // (`LiteRtLmModels` in flutter_edge_ai_litertlm), which pins it to a
 // Hugging Face commit with its size. Octodo keeps no metadata of its
 // own: the display name, the file, the size, the model type and the
 // runtime defaults are read from the catalog, so a package upgrade
 // moves them with it. `test/agent_models_test.dart` fails when a
-// catalog update drops or renames one of the three.
+// catalog update drops or renames one of the two.
 
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 import 'package:flutter_edge_ai_litertlm/flutter_edge_ai_litertlm.dart';
@@ -60,11 +60,6 @@ class AgentModel {
       id: 'gemma-4-e4b-it',
       variantId: 'gemma-4-e4b-it/generic',
       toolCalls: AgentToolCallMode.native,
-    ),
-    AgentModel._(
-      id: 'qwen3-0.6b',
-      variantId: 'qwen3-0.6b/dynamic-int4',
-      toolCalls: AgentToolCallMode.prompt,
     ),
   ];
 

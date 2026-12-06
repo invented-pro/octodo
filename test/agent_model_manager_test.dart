@@ -182,7 +182,6 @@ void main() {
 
   final e2b = AgentModel.defaultModel;
   final e4b = AgentModel.byId('gemma-4-e4b-it')!;
-  final qwen3 = AgentModel.byId('qwen3-0.6b')!;
 
   /// The catalog's hash for every file but a corrupt download.
   Future<String?> shaOf(String path) async => path.contains('corrupt')
@@ -223,14 +222,18 @@ void main() {
     });
 
     test('reports missing, installed and active', () async {
-      store.installed.addAll([e4b.fileName, e2b.fileName]);
-      store.active = e2b.fileName;
+      store.installed.add(e4b.fileName);
+      store.active = e4b.fileName;
       await manager.refresh();
-      expect(statusOf(e2b).state, AgentModelState.active);
-      expect(statusOf(e4b).state, AgentModelState.installed);
-      expect(statusOf(qwen3).state, AgentModelState.missing);
-      expect(manager.activeModel, e2b);
+      expect(statusOf(e4b).state, AgentModelState.active);
+      expect(statusOf(e2b).state, AgentModelState.missing);
+      expect(manager.activeModel, e4b);
       expect(manager.statuses.map((s) => s.model), AgentModel.all);
+
+      // An installed model that is not the active one.
+      store.installed.add(e2b.fileName);
+      await manager.refresh();
+      expect(statusOf(e2b).state, AgentModelState.installed);
     });
 
     test('an active model outside the picker is no agent model', () async {
@@ -354,15 +357,15 @@ void main() {
     test('falls back to the mirror when the catalog site does not answer',
         () async {
       await manager.refresh();
-      store.unreachable.add(FakeStore.key(kModelCatalogSite, qwen3));
+      store.unreachable.add(FakeStore.key(kModelCatalogSite, e4b));
 
-      await manager.install(qwen3);
+      await manager.install(e4b);
       expect(store.downloads, [
-        'huggingface.co/${qwen3.fileName}',
-        'hf-mirror.com/${qwen3.fileName}',
+        'huggingface.co/${e4b.fileName}',
+        'hf-mirror.com/${e4b.fileName}',
       ]);
-      expect(manager.activeModel, qwen3);
-      expect(manager.downloadSiteOf[qwen3.fileName], kModelMirrorSite);
+      expect(manager.activeModel, e4b);
+      expect(manager.downloadSiteOf[e4b.fileName], kModelMirrorSite);
     });
 
     test('the site that delivered goes first from then on', () async {
@@ -371,10 +374,10 @@ void main() {
         store.unreachable.add(FakeStore.key(kModelCatalogSite, model));
       }
 
-      await manager.install(qwen3);
+      await manager.install(e4b);
       expect(store.downloads, [
-        'huggingface.co/${qwen3.fileName}',
-        'hf-mirror.com/${qwen3.fileName}',
+        'huggingface.co/${e4b.fileName}',
+        'hf-mirror.com/${e4b.fileName}',
       ]);
       store.downloads.clear();
 
@@ -455,14 +458,14 @@ void main() {
         'next site is tried', () async {
       manager = quickToStall();
       await manager.refresh();
-      final catalog = FakeStore.key(kModelCatalogSite, qwen3);
+      final catalog = FakeStore.key(kModelCatalogSite, e4b);
       store.stalled.add(catalog);
 
-      await manager.install(qwen3);
-      expect(store.downloads, [catalog, 'hf-mirror.com/${qwen3.fileName}']);
+      await manager.install(e4b);
+      expect(store.downloads, [catalog, 'hf-mirror.com/${e4b.fileName}']);
       expect(store.cancelledDownloads, [catalog]);
-      expect(manager.activeModel, qwen3);
-      expect(manager.downloadSiteOf[qwen3.fileName], kModelMirrorSite);
+      expect(manager.activeModel, e4b);
+      expect(manager.downloadSiteOf[e4b.fileName], kModelMirrorSite);
     });
 
     test('when every site stalls, the download fails and says so', () async {
@@ -543,17 +546,17 @@ void main() {
     });
 
     test('re-registers the installed file where it is', () async {
-      store.installed.add(qwen3.fileName);
-      store.paths[qwen3.fileName] = '/usb/models/${qwen3.fileName}';
+      store.installed.add(e4b.fileName);
+      store.paths[e4b.fileName] = '/usb/models/${e4b.fileName}';
       await manager.refresh();
 
-      await manager.activate(qwen3);
+      await manager.activate(e4b);
       expect(store.downloads, isEmpty);
       expect(store.registrations, [
-        '${qwen3.fileName}@/usb/models/${qwen3.fileName}',
+        '${e4b.fileName}@/usb/models/${e4b.fileName}',
       ]);
-      expect(manager.activeModel, qwen3);
-      expect(statusOf(qwen3).state, AgentModelState.active);
+      expect(manager.activeModel, e4b);
+      expect(statusOf(e4b).state, AgentModelState.active);
     });
   });
 
@@ -587,7 +590,7 @@ void main() {
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('octodo_agent_test');
       right = await File(
-        '${dir.path}${Platform.pathSeparator}${qwen3.fileName}',
+        '${dir.path}${Platform.pathSeparator}${e4b.fileName}',
       ).writeAsString('x');
     });
 
@@ -607,12 +610,12 @@ void main() {
     test("refuses a file that is not the catalog's size", () async {
       await manager.refresh();
       await expectLater(
-        manager.installFromFile(qwen3, right.path),
+        manager.installFromFile(e4b, right.path),
         throwsA(
           isA<AgentModelException>().having(
             (e) => e.message,
             'message',
-            contains('${qwen3.file.sizeBytes} bytes'),
+            contains('${e4b.file.sizeBytes} bytes'),
           ),
         ),
       );
@@ -621,12 +624,12 @@ void main() {
 
     test("refuses a file of the catalog's size but not its hash", () async {
       manager = newManager(
-        fileSizeOf: (_) async => qwen3.file.sizeBytes,
+        fileSizeOf: (_) async => e4b.file.sizeBytes,
         sha256Of: (_) async => 'deadbeef',
       );
       await manager.refresh();
       await expectLater(
-        manager.installFromFile(qwen3, right.path),
+        manager.installFromFile(e4b, right.path),
         throwsA(
           isA<AgentModelException>().having(
             (e) => e.message,
@@ -640,14 +643,14 @@ void main() {
 
     test("registers a file of the catalog's size and hash", () async {
       manager = newManager(
-        fileSizeOf: (_) async => qwen3.file.sizeBytes,
+        fileSizeOf: (_) async => e4b.file.sizeBytes,
       );
       await manager.refresh();
-      await manager.installFromFile(qwen3, right.path);
+      await manager.installFromFile(e4b, right.path);
       final absolute = File(right.path).absolute.path;
-      expect(store.registrations, ['${qwen3.fileName}@$absolute']);
-      expect(manager.activeModel, qwen3);
-      expect(await manager.pathOf(qwen3), absolute);
+      expect(store.registrations, ['${e4b.fileName}@$absolute']);
+      expect(manager.activeModel, e4b);
+      expect(await manager.pathOf(e4b), absolute);
     });
   });
 
@@ -655,21 +658,21 @@ void main() {
     test('a second operation waits for the first', () async {
       await manager.refresh();
       store.downloadGate = Completer<void>();
-      final first = manager.install(qwen3);
+      final first = manager.install(e4b);
       await Future<void>.delayed(Duration.zero);
       var secondDone = false;
       final second = manager.install(e2b).then((_) => secondDone = true);
 
       // Let the queued operation run: it must still be waiting.
       await Future<void>.delayed(Duration.zero);
-      expect(store.downloads, ['huggingface.co/${qwen3.fileName}']);
+      expect(store.downloads, ['huggingface.co/${e4b.fileName}']);
       expect(secondDone, isFalse);
 
       store.downloadGate!.complete();
       await first;
       await second;
       expect(store.downloads, [
-        'huggingface.co/${qwen3.fileName}',
+        'huggingface.co/${e4b.fileName}',
         'huggingface.co/${e2b.fileName}',
       ]);
       expect(manager.activeModel, e2b);
@@ -678,14 +681,14 @@ void main() {
     test("one operation's failure does not stop the next", () async {
       await manager.refresh();
       for (final site in kAgentDownloadSites) {
-        store.unreachable.add(FakeStore.key(site, qwen3));
+        store.unreachable.add(FakeStore.key(site, e4b));
       }
-      final first = manager.install(qwen3);
+      final first = manager.install(e4b);
       final second = manager.install(e2b);
       await expectLater(first, throwsA(isA<AgentModelException>()));
       await second;
       expect(manager.activeModel, e2b);
-      expect(statusOf(qwen3).state, AgentModelState.missing);
+      expect(statusOf(e4b).state, AgentModelState.missing);
       expect(statusOf(e2b).state, AgentModelState.active);
     });
   });

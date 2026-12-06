@@ -180,11 +180,12 @@ void main() {
 
     tearDown(() => SettingsRuntime.instance = null);
 
-    /// A manager with both Gemma models installed and E2B active.
-    Future<ModelManager> manager() async {
+    /// A manager with E2B active and E4B installed too, unless
+    /// [e4bInstalled] is false: then E4B is the one model not installed.
+    Future<ModelManager> manager({bool e4bInstalled = true}) async {
       final models = ModelManager(
         store: _Store()
-          ..installed.addAll([_e2bFile, _e4bFile])
+          ..installed.addAll([_e2bFile, if (e4bInstalled) _e4bFile])
           ..active = _e2bFile,
       );
       await models.refresh();
@@ -221,6 +222,14 @@ void main() {
     /// The dialog's Delete button, the one that confirms.
     final confirmDelete = find.widgetWithText(TextButton, 'Delete');
 
+    /// The tint under a row that the pointer is over and a click would
+    /// choose: half of the active model's own.
+    final hoverColor = AppPalettes.byId('catppuccin-mocha').accentBlue
+        .withValues(alpha: 0.10);
+    final hoverTint = find.byWidgetPredicate(
+      (w) => w is Container && w.color == hoverColor,
+    );
+
     /// How the device has the model installed under [fileName].
     AgentModelState stateOf(ModelManager models, String fileName) =>
         models.statuses.firstWhere((s) => s.model.fileName == fileName).state;
@@ -256,7 +265,8 @@ void main() {
     });
 
     testWidgets('the models are listed here', (tester) async {
-      final models = await manager();
+      // E4B is left out, so that one row is of a model not installed.
+      final models = await manager(e4bInstalled: false);
       await showPanel(tester, models);
 
       expect(find.textContaining('Gemma 4 E2B'), findsWidgets);
@@ -264,11 +274,11 @@ void main() {
 
       // A model that is not installed is installed from its row's end.
       // Its row cannot be chosen: installing makes it the active model.
-      // Here that is the one model the fixture leaves out.
       expect(find.byIcon(Icons.download_outlined), findsNWidgets(1));
-      final missing = models.statuses.firstWhere(
+      final missing = models.statuses.singleWhere(
         (s) => s.state == AgentModelState.missing,
       );
+      expect(missing.model.displayName, 'Gemma 4 E4B');
       expect(
         tester.widget<SettingsCardRow>(rowOf(missing.model.displayName)).onTap,
         isNull,
@@ -277,6 +287,15 @@ void main() {
         iconAtStartOf(tester, missing.model.displayName).icon,
         Icons.memory_outlined,
       );
+
+      // Nor is it under the pointer: no tint on that row.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(5, 5));
+      await tester.pump();
+      await mouse.moveTo(tester.getCenter(rowOf(missing.model.displayName)));
+      await tester.pump();
+      expect(hoverTint, findsNothing);
+      await mouse.removePointer();
     });
 
     testWidgets('a model is chosen at the start of its row', (tester) async {
@@ -443,18 +462,8 @@ void main() {
       await showPanel(tester, models);
       const e2b = 'Gemma 4 E2B (default)';
       const e4b = 'Gemma 4 E4B';
-      final palette = AppPalettes.byId('catppuccin-mocha');
-      // Half the active model's tint.
-      final hoverTint = find.byWidgetPredicate(
-        (w) =>
-            w is Container &&
-            w.color == palette.accentBlue.withValues(alpha: 0.10),
-      );
       Finder isHovered(String title) =>
           find.descendant(of: hoverTint, matching: rowOf(title));
-      final missing = models.statuses.firstWhere(
-        (s) => s.state == AgentModelState.missing,
-      );
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: const Offset(5, 5));
@@ -467,15 +476,8 @@ void main() {
       expect(isHovered(e4b), findsOneWidget);
       expect(isHovered(e2b), findsNothing);
 
-      // Over the active model's row, which has its own tint...
+      // Over the active model's row, which has its own tint.
       await mouse.moveTo(tester.getCenter(rowOf(e2b)));
-      await tester.pump();
-      expect(hoverTint, findsNothing);
-
-      // ...and over one that is not installed, which a click cannot
-      // choose.
-      final notInstalled = rowOf(missing.model.displayName);
-      await mouse.moveTo(tester.getCenter(notInstalled));
       await tester.pump();
       expect(hoverTint, findsNothing);
 
