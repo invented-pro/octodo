@@ -1,12 +1,14 @@
-// The developer page for the on-device agent
-// (docs/ai-integration-plan.md, section 3.4). It is offered in Settings
-// only while `agentDebugUiEnabled` is true: a debug build, or a profile
-// or release build started with `--dart-define=OCTODO_AI_DEBUG=true`.
+// The Local AI panel — a standalone dialog opened from the drawer's
+// "Local AI" entry, below "Mobile App". It holds the on-device agent's
+// developer page (docs/ai-integration-plan.md, section 3.4): the
+// engine's state, the model picker with install / activate / delete,
+// the probes of `agent_probe.dart`, install-from-file and the output
+// log.
 //
 // Phase 0 uses it to install the picker's models, to switch between
-// them and to run the probes of `agent_probe.dart` by hand; "Copy JSON"
-// puts the measurements on the clipboard as one JSON object per probe
-// run, holding the fields the Phase 0 integration test records
+// them and to run the probes by hand; "Copy JSON" puts the
+// measurements on the clipboard as one JSON object per probe run,
+// holding the fields the Phase 0 integration test records
 // (`ProbeReport.toJson`) plus which probe ran, the backend target, the
 // load time and the process size.
 
@@ -55,14 +57,14 @@ enum ProbeTarget {
       this == gpuFloat32 ? ActivationDataType.float32 : null;
 }
 
-class AgentDebugPanel extends StatefulWidget {
-  const AgentDebugPanel({super.key});
+class AgentPanel extends StatefulWidget {
+  const AgentPanel({super.key});
 
   @override
-  State<AgentDebugPanel> createState() => _AgentDebugPanelState();
+  State<AgentPanel> createState() => _AgentPanelState();
 }
 
-class _AgentDebugPanelState extends State<AgentDebugPanel> {
+class _AgentPanelState extends State<AgentPanel> {
   static const _probe = AgentProbe();
 
   ModelManager? _models;
@@ -134,11 +136,31 @@ class _AgentDebugPanelState extends State<AgentDebugPanel> {
 
   @override
   Widget build(BuildContext context) {
+    return Dialog(
+      child: SizedBox(
+        width: 720,
+        height: 640,
+        child: Column(
+          children: [
+            _Header(onClose: () => Navigator.of(context).pop()),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: _body(),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _body() {
     final models = _models;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SettingsSectionHeader('ON-DEVICE AGENT (DEVELOPER PAGE)'),
+        const SettingsSectionHeader('ON-DEVICE AGENT'),
         SettingsCard(children: [_engineRow()]),
         if (models != null) ...[
           const SettingsSectionHeader('MODELS'),
@@ -174,7 +196,7 @@ class _AgentDebugPanelState extends State<AgentDebugPanel> {
           '${path == null ? '' : '\n$path'}';
     }
     return SettingsCardRow(
-      leadingIcon: Icons.psychology_outlined,
+      leadingIcon: Icons.memory_outlined,
       title: 'flutter_edge_ai with the LiteRT-LM engine',
       subtitle: subtitle,
       trailing: const SizedBox.shrink(),
@@ -462,7 +484,7 @@ class _AgentDebugPanelState extends State<AgentDebugPanel> {
   /// says what the store really holds; a download the watchdog cancelled
   /// is not affected.
   void _cancelDownload() =>
-      _downloadToken?.cancel('Cancelled from the developer page');
+      _downloadToken?.cancel('Cancelled from the Local AI panel');
 
   /// Opens the active model on the chosen backend, runs [probe] on it and
   /// records what it measured. [probeName] says which of the probes it
@@ -565,4 +587,72 @@ class _AgentDebugPanelState extends State<AgentDebugPanel> {
       ClipboardData(text: _reports.map(jsonEncode).join('\n')),
     );
   }
+}
+
+class _Header extends StatelessWidget {
+  final VoidCallback onClose;
+  const _Header({required this.onClose});
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Container(
+      height: 48,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: palette.popupSurface,
+        borderRadius: const BorderRadius.only(
+          topLeft: Radius.circular(12),
+          topRight: Radius.circular(12),
+        ),
+        border: Border(bottom: BorderSide(color: palette.outline, width: 1)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: palette.accentBlue.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Center(
+              child: Icon(
+                Icons.auto_awesome,
+                size: 16,
+                color: palette.accentBlue,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            'Local AI',
+            style: TextStyle(
+              color: palette.textPrimary,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const Spacer(),
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: onClose,
+              child: Icon(Icons.close, size: 16, color: palette.textMuted),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Show the panel ─────────────────────────────────────────────────
+
+Future<void> showAgentPanel(BuildContext context) {
+  return showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.5),
+    builder: (_) => const AgentPanel(),
+  );
 }

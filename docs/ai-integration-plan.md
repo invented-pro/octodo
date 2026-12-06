@@ -194,7 +194,8 @@ at all the extra attempts only delay the mirror.
 - model files stay where the framework puts them, so they survive app
   updates.
 
-In Phase 0 the manager is reachable only from a developer debug page.
+In Phase 0 the manager is reachable only from the drawer's "Local AI"
+panel, a standalone dialog that holds the developer page.
 
 ### 3.5 Proof that it works
 

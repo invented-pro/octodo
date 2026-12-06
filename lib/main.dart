@@ -34,6 +34,7 @@ import 'src/theme/app_theme.dart';
 import 'src/theme/palette_context.dart';
 import 'src/theme/palettes.dart';
 import 'src/window/window_effects.dart';
+import 'ui/agent/agent_panel.dart';
 import 'ui/feishu/feishu_panel.dart';
 import 'ui/settings/settings_dialog.dart';
 import 'ui/update/update_pill.dart';
@@ -1632,6 +1633,7 @@ class _AppShellState extends State<AppShell>
                 standby: _feishu?.standby,
                 onClaim: () => unawaited(_feishu?.claim()),
               ),
+              onOpenLocalAi: () => showAgentPanel(context),
             ),
             // ── Active workspace content ──────────────────────
             Expanded(
@@ -1771,6 +1773,10 @@ class _WorkspaceDrawer extends StatelessWidget {
   /// being the first.
   final VoidCallback onOpenMobileApp;
 
+  /// Opens the Local AI panel (drawer button below "Mobile App") —
+  /// the on-device agent's models and probes.
+  final VoidCallback onOpenLocalAi;
+
   /// Feishu connection state for the drawer dot — green while this
   /// instance holds the connection, amber while another does, no
   /// dot when no bot is bound.
@@ -1795,6 +1801,7 @@ class _WorkspaceDrawer extends StatelessWidget {
     required this.updateModel,
     required this.updateController,
     required this.onOpenMobileApp,
+    required this.onOpenLocalAi,
     this.feishuLink,
     this.availableShells = const <ShellProfile>[],
   });
@@ -2002,6 +2009,51 @@ class _WorkspaceDrawer extends StatelessWidget {
                         const SizedBox(width: 6),
                         Text(
                           'Mobile App',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          // Local AI entry below the Mobile App button — opens the
+          // on-device agent's panel (models, probes). Same chrome as
+          // the entries around it; the whole row is the click target,
+          // not just the glyph and the label.
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onOpenLocalAi,
+              child: Tooltip(
+                message: 'Local AI',
+                child: Container(
+                  height: 28,
+                  margin: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+                  decoration: BoxDecoration(
+                    color: Colors.transparent,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: palette.rowSurface, width: 1),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.auto_awesome,
+                        size: 16,
+                        color: palette.brightness == Brightness.dark
+                            ? palette.textMuted
+                            : palette.textBody,
+                      ),
+                      if (!collapsed) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          'Local AI',
                           style: TextStyle(
                             fontSize: 11,
                             color: palette.textSecondary,

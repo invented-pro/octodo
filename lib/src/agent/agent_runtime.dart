@@ -9,7 +9,6 @@
 
 import 'dart:async' show unawaited;
 
-import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
 import 'package:flutter_edge_ai_litertlm/flutter_edge_ai_litertlm.dart';
 
@@ -17,14 +16,6 @@ import '../log.dart';
 import 'model_manager.dart';
 
 final Logger _log = moduleLogger('agent.runtime');
-
-/// Whether the developer page for the agent is offered in Settings.
-///
-/// Always in a debug build; in a profile or release build only with
-/// `--dart-define=OCTODO_AI_DEBUG=true`, which is how Phase 0 measures a
-/// release build.
-const agentDebugUiEnabled =
-    kDebugMode || bool.fromEnvironment('OCTODO_AI_DEBUG');
 
 /// How many times the framework retries a download before it gives up.
 ///

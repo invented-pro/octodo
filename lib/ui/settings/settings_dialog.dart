@@ -1,7 +1,6 @@
 // The settings dialog:
 //   * NavigationDrawer on the left (General / Terminal / Shortcuts
-//     / Settings files, plus the agent's developer page in a debug
-//     build — `agentDebugUiEnabled`).
+//     / Settings files).
 //   * Detail pane on the right: a single eager (non-lazy)
 //     SingleChildScrollView with all sections upfront, so any
 //     row can be scrolled to via GlobalKey.
@@ -13,7 +12,6 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../../src/agent/agent_runtime.dart' show agentDebugUiEnabled;
 import '../../src/app_info.dart';
 import '../../src/log.dart';
 import '../../src/notifications/desktop_notifications.dart';
@@ -25,7 +23,6 @@ import '../../src/shortcuts/app_shortcuts.dart';
 import '../../src/terminal/font_family_options.dart';
 import '../../src/terminal/shell_profiles.dart';
 import '../../src/theme/palette_context.dart';
-import '../agent/agent_debug_panel.dart';
 import 'chrome/settings_card.dart';
 import 'chrome/settings_row.dart';
 import 'widgets/trailing_widgets.dart';
@@ -226,9 +223,6 @@ class _Sidebar extends StatelessWidget {
     ('terminal', 'Terminal', Icons.terminal),
     ('shortcuts', 'Shortcuts', Icons.keyboard),
     ('paths', 'Settings files', Icons.folder),
-    // The agent's developer page (docs/ai-integration-plan.md 3.4).
-    if (agentDebugUiEnabled)
-      ('agent', 'Agent (debug)', Icons.psychology_outlined),
   ];
 
   @override
@@ -337,7 +331,6 @@ class _Detail extends StatelessWidget {
           'terminal' => _buildTerminal(),
           'shortcuts' => _buildShortcuts(),
           'paths' => _buildPaths(context),
-          'agent' => const AgentDebugPanel(),
           _ => const SizedBox.shrink(),
         },
       ),

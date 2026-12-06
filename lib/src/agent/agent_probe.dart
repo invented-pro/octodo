@@ -2,7 +2,7 @@
 // section 3.5): one streamed reply, one tool call, and whether the model
 // copies figures exactly.
 //
-// The same probes serve the developer page and the Phase 0 integration
+// The same probes serve the Local AI panel and the Phase 0 integration
 // test, so what a person checks by hand and what the test records are
 // the same code. The tool here is a throwaway that adds two numbers in
 // memory; nothing in this file touches a terminal.

@@ -5,8 +5,8 @@
 //
 //   flutter test integration_test/agent_phase0_test.dart -d windows
 //
-// One test, in phases: the app boots beside the engine; the developer
-// page opens from Settings; every model installs, loads, answers and
+// One test, in phases: the app boots beside the engine; the Local AI
+// panel opens from the drawer; every model installs, loads, answers and
 // calls a tool. It has to be one test, because the test framework
 // unmounts the app's widgets when a test ends, and every phase after the
 // first needs the running app.
@@ -33,7 +33,7 @@ import 'dart:convert' show jsonEncode, utf8;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show Navigator, showDialog;
+import 'package:flutter/material.dart' show Navigator;
 import 'package:flutter_edge_ai/flutter_edge_ai.dart'
     show ActivationDataType, InferenceModel, PreferredBackend;
 import 'package:flutter_test/flutter_test.dart';
@@ -44,14 +44,13 @@ import 'package:octodo/src/agent/agent_probe.dart';
 import 'package:octodo/src/agent/agent_runtime.dart';
 import 'package:octodo/src/agent/model_manager.dart';
 import 'package:octodo/src/terminal/terminal_view.dart';
-import 'package:octodo/ui/settings/settings_dialog.dart';
 
 const _reportPathFromDefine = String.fromEnvironment('OCTODO_AI_PHASE0_REPORT');
 
 /// `--dart-define=OCTODO_AI_PHASE0_ONLY=<model id>` measures that one
 /// model and applies the exit criteria to it alone.
 const _onlyFromDefine = String.fromEnvironment('OCTODO_AI_PHASE0_ONLY');
-const _pageHeader = 'ON-DEVICE AGENT (DEVELOPER PAGE)';
+const _pageHeader = 'ON-DEVICE AGENT';
 const _marker = 'OCTODO-PHASE0-MARKER-7391';
 const _markerNumber = '7391';
 const _askPrompt = 'In one sentence, what does "git stash" do?';
@@ -209,12 +208,12 @@ void main() {
   });
 
   testWidgets(
-    'Phase 0: the app boots beside the engine, the developer page opens, '
+    'Phase 0: the app boots beside the engine, the Local AI panel opens, '
     'and every model installs, loads, answers and calls a tool',
     (tester) async {
       await _checkBoot(tester);
-      final pageFailure = await _checkDeveloperPage(tester);
-      await _checkModels(tester, pageFailure: pageFailure);
+      final panelFailure = await _checkAgentPanel(tester);
+      await _checkModels(tester, panelFailure: panelFailure);
     },
     timeout: const Timeout(Duration(hours: 6)),
   );
@@ -249,24 +248,17 @@ Future<void> _checkBoot(WidgetTester tester) async {
   });
 }
 
-/// Opens Settings and the agent's developer page in the running app.
+/// Opens the drawer entry and the Local AI panel in the running app.
 ///
-/// Returns the first failure instead of throwing it: the page is a
+/// Returns the first failure instead of throwing it: the panel is a
 /// developer tool, and a problem with it must not hold back the model
 /// measurements that follow. The caller sees it at the very end.
-Future<Object?> _checkDeveloperPage(WidgetTester tester) async {
+Future<Object?> _checkAgentPanel(WidgetTester tester) async {
   final context = tester.element(find.byType(TerminalView).first);
   try {
-    unawaited(
-      showDialog<void>(
-        context: context,
-        builder: (_) => const SettingsDialog(),
-      ),
-    );
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Agent (debug)'), findsOneWidget);
-
-    await tester.tap(find.text('Agent (debug)'));
+    // The tooltip is on the entry in both drawer states; the label
+    // only shows while the drawer is expanded.
+    await tester.tap(find.byTooltip('Local AI'));
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.text(_pageHeader), findsOneWidget);
@@ -275,15 +267,15 @@ Future<Object?> _checkDeveloperPage(WidgetTester tester) async {
       expect(
         find.textContaining(model.displayName),
         findsWidgets,
-        reason: '${model.displayName} is not on the developer page',
+        reason: '${model.displayName} is not on the Local AI panel',
       );
     }
     expect(tester.takeException(), isNull);
-    _record('developerPage', {'passed': true});
+    _record('agentPanel', {'passed': true});
     return null;
   } catch (e) {
     tester.takeException();
-    _record('developerPage', {'passed': false, 'error': '$e'});
+    _record('agentPanel', {'passed': false, 'error': '$e'});
     return e;
   } finally {
     if (context.mounted) {
@@ -297,7 +289,7 @@ Future<Object?> _checkDeveloperPage(WidgetTester tester) async {
 /// the probes; then the exit criteria of Phase 0, section 3.5.
 Future<void> _checkModels(
   WidgetTester tester, {
-  required Object? pageFailure,
+  required Object? panelFailure,
 }) async {
   final runtime = AgentRuntime.instance;
   final manager = await runtime.modelsWhenReady;
@@ -365,7 +357,7 @@ Future<void> _checkModels(
         'readsScreenPassed': ?firstPass[model.id]?['readsScreenPassed'],
         'screenUnchanged': ?firstPass[model.id]?['screenUnchanged'],
       },
-    'developerPagePassed': pageFailure == null,
+    'agentPanelPassed': panelFailure == null,
   });
 
   // The exit criteria.
@@ -390,8 +382,8 @@ Future<void> _checkModels(
     expect(e2b['screenUnchanged'], isTrue,
         reason: 'the screen changed while the agent answered');
   }
-  expect(pageFailure, isNull,
-      reason: 'the developer page check failed: $pageFailure');
+  expect(panelFailure, isNull,
+      reason: 'the Local AI panel check failed: $panelFailure');
 }
 
 /// Installs [model] if needed, opens it as the agent does, runs the
