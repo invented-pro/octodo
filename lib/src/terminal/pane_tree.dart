@@ -315,7 +315,7 @@ class Surface extends ChangeNotifier {
   /// Uses [Surface.homePath] when available (the resolved `$HOME`).
   /// When `homePath` is null (WSL `$HOME` query timed out), falls back
   /// to a `/home/<user>` shape heuristic — exactly one path component
-  /// after `/home/` — so `/home/s1` matches but `/home/s1/src/x` does
+  /// after `/home/` — so `/home/u1` matches but `/home/u1/src/x` does
   /// not. This prevents every subdirectory under `/home/` from
   /// incorrectly triggering the `~` shortcut.
   static final RegExp _wslHomeShapeRe = RegExp(r'^/home/[^/]+$');
@@ -859,6 +859,14 @@ class PaneLayout extends StatelessWidget {
   final bool isMaximized;
   final VoidCallback? onToggleMaximize;
 
+  /// Shows a Local AI button in every pane's tab bar that calls it, as
+  /// `Ctrl+Shift+I` does. Null hides the button.
+  final VoidCallback? onToggleAgent;
+
+  /// Whether the workspace's Local AI dock shows, for the button to
+  /// say so.
+  final bool agentOpen;
+
   const PaneLayout({
     super.key,
     required this.root,
@@ -884,6 +892,8 @@ class PaneLayout extends StatelessWidget {
     required this.onAnyDragActiveChanged,
     this.isMaximized = false,
     this.onToggleMaximize,
+    this.onToggleAgent,
+    this.agentOpen = false,
   });
 
   @override
@@ -999,6 +1009,8 @@ class PaneLayout extends StatelessWidget {
               onSplit: (s, dir) => onSplit(container, s, dir),
               onDefaultShellChanged: onDefaultShellChanged,
               onToggleMaximize: onToggleMaximize,
+              onToggleAgent: onToggleAgent,
+              agentOpen: agentOpen,
               onReorderSurface: (oldIndex, newIndex) =>
                   onReorderSurface(container, oldIndex, newIndex),
               onMoveSurfaceBetweenContainers: (drag, targetIndex) =>
@@ -1233,6 +1245,13 @@ class _ContainerTabBar extends StatefulWidget {
   final void Function(int) onDefaultShellChanged;
   final VoidCallback? onToggleMaximize;
 
+  /// Shows a Local AI button that calls it; null hides the button.
+  final VoidCallback? onToggleAgent;
+
+  /// Whether the workspace's Local AI dock shows, for the button to
+  /// say so.
+  final bool agentOpen;
+
   /// Same-container reorder: indexes refer to [container.surfaces]
   /// BEFORE removal (matches Flutter's ReorderableListView contract).
   final void Function(int oldIndex, int newIndex) onReorderSurface;
@@ -1269,6 +1288,8 @@ class _ContainerTabBar extends StatefulWidget {
     required this.isAnyTabDragActive,
     required this.onAnyDragActiveChanged,
     this.onToggleMaximize,
+    this.onToggleAgent,
+    this.agentOpen = false,
   });
 
   @override
@@ -1814,6 +1835,28 @@ class ContainerTabBarState extends State<_ContainerTabBar> {
               : 'Maximize Pane (${describe(LogicalKeyboardKey.keyM, shift: true)})',
           onPressed: widget.onToggleMaximize,
         ),
+        // Local AI, apart from the pane controls by its own separator:
+        // it belongs to the workspace, not to this pane. Lit while the
+        // workspace's dock shows.
+        if (widget.onToggleAgent != null) ...[
+          Container(
+            width: 1,
+            height: 18,
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            color: palette.rowSurface,
+          ),
+          IconButton(
+            icon: const Icon(Icons.auto_awesome, size: 18),
+            color: widget.agentOpen ? palette.accentGreen : iconColor,
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+            tooltip: widget.agentOpen
+                ? 'Hide Local AI (${describe(LogicalKeyboardKey.keyI, shift: true)})'
+                : 'Show Local AI (${describe(LogicalKeyboardKey.keyI, shift: true)})',
+            onPressed: widget.onToggleAgent,
+          ),
+        ],
         const SizedBox(width: 2),
       ],
     );

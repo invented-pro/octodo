@@ -25,6 +25,31 @@ flutter test
 flutter run -d windows
 ```
 
+### First build: the on-device AI engine
+
+The app embeds [flutter_edge_ai](https://flutteredge.ai) with the
+LiteRT-LM engine (see [the integration plan](docs/ai-integration-plan.md)).
+The first build — on any platform, and for `flutter test` as well —
+downloads the engine's native libraries from a GitHub release (95.5 MB on
+Windows) and checks their SHA-256. That step has no retry and no mirror;
+it honours `HTTPS_PROXY`, so a build on a network that reaches GitHub
+only through a proxy needs that variable set.
+
+A build made by hand carries those libraries beside the program, so the
+agent works in `flutter run` and in the integration tests. A Windows
+release package does not carry them: the workflows build with
+`--dart-define=OCTODO_AI_ENGINE_DOWNLOAD=true` and run
+`dart run tool/strip_ai_engine.dart`, and the app downloads the archive
+the first time the agent is enabled, into `~/.config/Octodo/ai/engine/`
+(docs/ai-integration-plan.md, section 2.5). To try that locally, build
+with the define and run the script.
+
+Model downloads later do not depend on reaching huggingface.co: the
+model manager falls back to a mirror and checks every file against the
+catalog's SHA-256. The models are kept in `~/.config/Octodo/ai/models/`.
+Findings and measurements are in `docs/ai-feasibility.md`
+(docs/ai-integration-plan.md, section 3.5).
+
 ## Code style
 
 - `flutter_lints` is the baseline (`analysis_options.yaml`).

@@ -9,6 +9,11 @@ import 'package:flex_color_picker/flex_color_picker.dart';
 import 'package:flutter_alacritty/flutter_alacritty.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:window_manager/window_manager.dart';
+import 'src/agent/agent_models.dart';
+import 'src/agent/agent_runtime.dart';
+import 'src/agent/agent_session.dart';
+import 'src/agent/model_manager.dart';
+import 'src/agent/terminal_bridge.dart';
 import 'src/app_info.dart';
 import 'src/feishu/feishu_binding_flow.dart';
 import 'src/feishu/feishu_integration.dart';
@@ -33,6 +38,8 @@ import 'src/theme/app_theme.dart';
 import 'src/theme/palette_context.dart';
 import 'src/theme/palettes.dart';
 import 'src/window/window_effects.dart';
+import 'ui/agent/agent_dock.dart';
+import 'ui/agent/agent_panel.dart';
 import 'ui/feishu/feishu_panel.dart';
 import 'ui/settings/settings_dialog.dart';
 import 'ui/update/update_pill.dart';
@@ -163,6 +170,11 @@ Future<void> main() async {
   // agree so the chrome never flashes a different shade around the
   // terminal grid.
   await _initSettings();
+  // Registers the on-device AI engine (docs/ai-integration-plan.md,
+  // Phase 0). Not awaited: it loads no model and must not hold up the
+  // first frame. Whatever needs the engine awaits
+  // `AgentRuntime.instance.ready`.
+  AgentRuntime.instance.start();
   final backgroundColor = kTerminalBackground;
   // window_manager: required before any WindowOptions / show call so
   // the plugin's platform-channel handlers are wired up. Sets the
@@ -402,7 +414,46 @@ class _WorkspaceEntry {
 
   bool exited = false;
 
+  /// The local AI agent in this workspace, once its dock has been
+  /// opened here. Gone with the workspace, and when the agent is
+  /// switched off — with the workspace's conversation.
+  _WorkspaceAgent? agent;
+
   _WorkspaceEntry({required this.id, required this.name, required this.color});
+}
+
+/// The local AI agent's part of one workspace
+/// (docs/ai-integration-plan.md, section 4.6): its own conversation
+/// over the workspace's panes, and whether its dock shows at the bottom
+/// of the workspace.
+///
+/// The shell makes one when the dock is first opened in a workspace.
+/// Workspaces do not share a conversation, and each one's commands go
+/// to its own focused pane, whichever workspace is on screen.
+class _WorkspaceAgent {
+  _WorkspaceAgent({required this.host, required this.session});
+
+  /// The workspace's panes as the session sees them.
+  final _AppShellAgentBridge host;
+  final AgentSession session;
+
+  /// Finds the dock's state while the dock is mounted, to ask whether
+  /// it has the keyboard and to give it back.
+  final GlobalKey<AgentDockState> dockKey = GlobalKey();
+
+  /// Whether the dock shows; `Ctrl+Shift+I` toggles it.
+  bool open = false;
+
+  /// Whether the dock had the keyboard when the keyboard last left this
+  /// workspace: by a workspace switch, or by the app losing focus. The
+  /// dock gets the keyboard back when the workspace is shown again.
+  bool hadKeyboard = false;
+
+  /// Ends the turn, closes the conversation and lets go of the session.
+  Future<void> dispose() async {
+    await session.close();
+    session.dispose();
+  }
 }
 
 /// Payload carried by a workspace-tile drag. We only ship the
@@ -594,6 +645,7 @@ class _AppShellState extends State<AppShell>
         });
 
     _initFeishuIntegration();
+    _initAgent();
 
     // Intercept the OS-level close signal so we can show the
     // "Exit Octodo?" dialog when the user clicks the window's × button.
@@ -629,6 +681,217 @@ class _AppShellState extends State<AppShell>
         phase == FeishuBindingPhase.idle) {
       unawaited(_feishu?.sync());
     }
+  }
+
+  /// Wire the local AI agent: follow its switch, keep the model manager
+  /// once the engine is registered, and see to the engine's libraries
+  /// when the build leaves them out. The sessions are made per
+  /// workspace as the dock is opened in each ([_agentFor]).
+  void _initAgent() {
+    final runtime = SettingsRuntime.instance;
+    AgentRuntime.instance.addListener(_onAgentEngine);
+    _agentEnabledSub = runtime.store
+        .watch<bool>(runtime.catalog.agent.enabled)
+        .listen((on) {
+          if (!mounted) return;
+          // Off: every dock goes, and with it each workspace's
+          // conversation and the chat the model keeps open for it.
+          if (!on) {
+            for (final entry in _workspaces) {
+              _disposeAgentOf(entry);
+            }
+          } else {
+            // On: a download the user stopped is the shell's to start
+            // again.
+            _engineDownloadStopped = false;
+            _downloadEngineIfNeeded();
+          }
+          setState(() {});
+        });
+    // The reply copies a selection as the terminal does, by the same
+    // switch. `watch` reports changes only, so the value is read once
+    // here first.
+    final copyOnSelect = runtime.catalog.terminal.copyOnSelect;
+    _agentCopyOnSelect = runtime.store.get<bool>(copyOnSelect);
+    _agentCopyOnSelectSub = runtime.store
+        .watch<bool>(copyOnSelect)
+        .listen((on) {
+          if (mounted) setState(() => _agentCopyOnSelect = on);
+        });
+    unawaited(_attachAgentModels());
+    // The agent may be on already, on a machine that has yet to see the
+    // engine.
+    _downloadEngineIfNeeded();
+  }
+
+  Future<void> _attachAgentModels() async {
+    if (_agentModelsAttaching) return;
+    _agentModelsAttaching = true;
+    try {
+      final models = await AgentRuntime.instance.modelsWhenReady;
+      if (!mounted) return;
+      setState(() => _agentModels = models);
+    } catch (_) {
+      // The engine is not registered, and its state says why: not on
+      // this machine yet, or it could not be. A question then fails
+      // with the same error.
+    } finally {
+      _agentModelsAttaching = false;
+    }
+  }
+
+  /// Downloads the engine when the agent is on and this build's engine
+  /// is not on the machine: that is its first use. A download the user
+  /// stopped stays stopped.
+  void _downloadEngineIfNeeded() {
+    final engine = AgentRuntime.instance;
+    if (_agentEnabled &&
+        !_engineDownloadStopped &&
+        engine.engineState == AgentEngineState.missing) {
+      unawaited(engine.downloadEngine());
+    }
+  }
+
+  /// The engine's state moved. The models are read once it is
+  /// registered, the docks say what the state is, and a download that
+  /// was cancelled is not started again.
+  void _onAgentEngine() {
+    if (!mounted) return;
+    final state = AgentRuntime.instance.engineState;
+    if (_lastEngineState == AgentEngineState.downloading &&
+        state == AgentEngineState.missing) {
+      _engineDownloadStopped = true;
+    }
+    _lastEngineState = state;
+    if (state == AgentEngineState.present && _agentModels == null) {
+      unawaited(_attachAgentModels());
+    }
+    setState(() {});
+  }
+
+  /// What a dock says of the engine while it cannot be used, or nothing
+  /// when it can.
+  String? _agentEngineNotice() {
+    final engine = AgentRuntime.instance;
+    switch (engine.engineState) {
+      case AgentEngineState.missing:
+        return 'The on-device AI engine is not on this machine yet. It '
+            'is downloaded when the agent is switched on, or from the '
+            'Local AI panel.';
+      case AgentEngineState.downloading:
+        final fraction = engine.engineProgress;
+        final far = fraction == null
+            ? '${formatAgentModelSize(engine.engineReceived)} so far'
+            : '${(fraction * 100).round()} %';
+        return 'Downloading the on-device AI engine: $far';
+      case AgentEngineState.failed:
+        return 'The on-device AI engine could not be put on this '
+            'machine. The Local AI panel says why, and has it again.';
+      case AgentEngineState.checking:
+      case AgentEngineState.present:
+        return null;
+    }
+  }
+
+  /// The active workspace's agent, made on first use: a session over a
+  /// bridge into that workspace's focused pane.
+  _WorkspaceAgent _agentFor(_WorkspaceEntry entry) {
+    final existing = entry.agent;
+    if (existing != null) return existing;
+    final host = _AppShellAgentBridge(entry);
+    final session = AgentSession(
+      terminalHost: host,
+      chatFactory: const EdgeAiChatFactory(),
+    );
+    return entry.agent = _WorkspaceAgent(host: host, session: session);
+  }
+
+  /// Ends the workspace's conversation and forgets it: its dock, open
+  /// or closed, goes with it.
+  void _disposeAgentOf(_WorkspaceEntry entry) {
+    final agent = entry.agent;
+    entry.agent = null;
+    if (agent != null) unawaited(agent.dispose());
+  }
+
+  /// `Ctrl+Shift+I`, or the Local AI button on a tab bar: in the active
+  /// workspace, the dock comes and goes.
+  void _toggleAgentPanel() {
+    final entry = _activeWorkspace;
+    if (entry == null) return;
+    if (entry.agent?.open ?? false) {
+      _closeAgentPanel(entry);
+      return;
+    }
+    setState(() => _agentFor(entry).open = true);
+  }
+
+  /// Closing the dock stops the agent, clears the reply and gives the
+  /// keyboard back to the terminal.
+  void _closeAgentPanel(_WorkspaceEntry entry) {
+    if (!mounted) return;
+    final agent = entry.agent;
+    if (agent == null || !agent.open) return;
+    setState(() {
+      agent.open = false;
+      agent.hadKeyboard = false;
+    });
+    unawaited(agent.session.dismiss());
+    entry.key.currentState?.getFocusedTerminalViewState()?.requestFocus();
+  }
+
+  /// `Ctrl+Shift+A`: the active workspace's last reply, as it stands.
+  void _copyAgentReply() {
+    final reply = _activeWorkspace?.agent?.session.reply;
+    if (reply == null || reply.trim().isEmpty) return;
+    Clipboard.setData(ClipboardData(text: reply));
+  }
+
+  /// The keyboard is about to leave the active workspace — for another
+  /// workspace, or with the app losing focus. Note whether the dock had
+  /// it, so the dock gets it back when the workspace is shown again or
+  /// the app resumes.
+  void _leaveWorkspace() {
+    final agent = _activeWorkspace?.agent;
+    if (agent == null) return;
+    agent.hadKeyboard = agent.dockKey.currentState?.hasKeyboard ?? false;
+  }
+
+  /// Puts the keyboard back where it was in the active workspace: in
+  /// the dock's palette when the dock is open and had it, otherwise in
+  /// the focused pane.
+  void _restoreWorkspaceKeyboard() {
+    final entry = _activeWorkspace;
+    if (entry == null || !mounted) return;
+    final agent = entry.agent;
+    final dock = agent?.dockKey.currentState;
+    final toDock =
+        agent != null &&
+        agent.open &&
+        dock != null &&
+        (dock.hasKeyboard || agent.hadKeyboard);
+    // Wherever it goes now is where it is; the next time the keyboard
+    // leaves decides afresh.
+    if (agent != null) agent.hadKeyboard = false;
+    if (toDock) {
+      dock.takeKeyboard();
+      return;
+    }
+    entry.key.currentState?.focusCurrentPane();
+  }
+
+  /// Refocuses the active workspace's pane, as the shell does after the
+  /// workspace list changes under it — except when the dock there has
+  /// the keyboard, which stays where it is.
+  void _refocusActiveWorkspace() {
+    if (!mounted) return;
+    final agent = _activeWorkspace?.agent;
+    if (agent != null &&
+        agent.open &&
+        (agent.dockKey.currentState?.hasKeyboard ?? false)) {
+      return;
+    }
+    _activeWorkspace?.key.currentState?.focusCurrentPane();
   }
 
   /// Wire the notification hub to the desktop backend and settings.
@@ -787,8 +1050,14 @@ class _AppShellState extends State<AppShell>
       // Resume implies the window regained focus — refresh the
       // mirror BEFORE the clear-on-view check below.
       _windowFocused.value = true;
+      // Every workspace refocuses its pane on resume
+      // (`TerminalWorkspaceState.didChangeAppLifecycleState`). Once
+      // those have run, the keyboard goes back to the dock when the
+      // dock had it when the app lost focus: in a microtask, which
+      // runs after every post-frame callback of this frame.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _activeWorkspace?.key.currentState?.focusCurrentPane();
+        if (!mounted) return;
+        scheduleMicrotask(_restoreWorkspaceKeyboard);
       });
       _clearUnreadForVisibleSurface();
       return;
@@ -799,6 +1068,7 @@ class _AppShellState extends State<AppShell>
       // suppression purposes (over-suppression is impossible: an
       // unfocused app never suppresses).
       _windowFocused.value = false;
+      _leaveWorkspace();
       return;
     }
     if (state == AppLifecycleState.detached) {
@@ -923,6 +1193,35 @@ class _AppShellState extends State<AppShell>
   /// sink lives on it (see the workspace `onAttention` callback).
   _AppShellFeishuBridge? _feishuBridge;
 
+  /// The local AI agent (docs/ai-integration-plan.md, section 4). One
+  /// session per workspace, made when its dock is first opened there
+  /// (`_WorkspaceEntry.agent`); the model manager arrives when the
+  /// engine is registered.
+  ModelManager? _agentModels;
+
+  /// Whether a read of the models is under way.
+  bool _agentModelsAttaching = false;
+
+  /// The engine's state as this shell last saw it, and whether the user
+  /// stopped its download: the shell then leaves it to the Local AI
+  /// panel's button until the agent is switched off and on.
+  AgentEngineState? _lastEngineState;
+  bool _engineDownloadStopped = false;
+
+  /// Rebuilds when `agent.enabled` flips, so the merged binding map,
+  /// the tab bars' buttons and the docks follow the switch.
+  StreamSubscription<bool>? _agentEnabledSub;
+
+  bool get _agentEnabled => SettingsRuntime.instance.store.get<bool>(
+    SettingsRuntime.instance.catalog.agent.enabled,
+  );
+
+  /// Whether letting go of a selection in a dock's reply copies it. The
+  /// reply follows the terminal's own "Copy on select" switch, so text
+  /// copies the same way everywhere in the app.
+  bool _agentCopyOnSelect = true;
+  StreamSubscription<bool>? _agentCopyOnSelectSub;
+
   /// Install in [initState]; uninstall in [dispose].
   void _installEarlyKeyHandler() {
     FocusManager.instance.addEarlyKeyEventHandler(_handleEarlyKeyEvent);
@@ -970,6 +1269,13 @@ class _AppShellState extends State<AppShell>
         quit: _quit,
         showReservedHint: _showReservedHint,
       ),
+      // The agent's keys exist only while the agent is enabled, so a
+      // user who leaves it off never loses Ctrl+Shift+I to the shell.
+      if (_agentEnabled)
+        ...AgentBindings.build(
+          togglePalette: _toggleAgentPanel,
+          copyLastReply: _copyAgentReply,
+        ),
       ...WorkspaceBindings.build(
         newTab: _delegateNewTab,
         closeTab: _delegateCloseTab,
@@ -1311,6 +1617,8 @@ class _AppShellState extends State<AppShell>
     // Purge pending notification state (unread, delivered banners,
     // activation records) before the workspace goes away.
     _hub.purgeWorkspace(_workspaces[index].id);
+    // Its conversation with the agent goes with it.
+    _disposeAgentOf(_workspaces[index]);
     if (_workspaces.length <= 1) {
       _workspaces.removeAt(index);
       _newWorkspace();
@@ -1321,18 +1629,23 @@ class _AppShellState extends State<AppShell>
     setState(() {});
     _updateWindowTitle();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _activeWorkspace?.key.currentState?.focusCurrentPane();
+      _refocusActiveWorkspace();
     });
   }
 
   void _selectWorkspace(int index) {
     if (index < 0 || index >= _workspaces.length) return;
     if (index == _currentIndex) return;
+    // The dock of the workspace being left loses the keyboard to the
+    // next one; remember whether it had it.
+    _leaveWorkspace();
     _currentIndex = index;
     setState(() {});
     _updateWindowTitle();
+    // The keyboard goes back to the dock when this workspace's dock
+    // had it, otherwise to the focused pane.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _activeWorkspace?.key.currentState?.focusCurrentPane();
+      _restoreWorkspaceKeyboard();
     });
     // Switching to a workspace clears the unread state of whatever
     // surface is now on screen (same rule as tab select / resume).
@@ -1382,7 +1695,7 @@ class _AppShellState extends State<AppShell>
     });
     _updateWindowTitle();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _activeWorkspace?.key.currentState?.focusCurrentPane();
+      _refocusActiveWorkspace();
     });
   }
 
@@ -1555,6 +1868,12 @@ class _AppShellState extends State<AppShell>
   @override
   void dispose() {
     _shortcutsEnabledSub?.cancel();
+    AgentRuntime.instance.removeListener(_onAgentEngine);
+    _agentEnabledSub?.cancel();
+    _agentCopyOnSelectSub?.cancel();
+    for (final entry in _workspaces) {
+      unawaited(entry.agent?.dispose());
+    }
     FeishuBindingFlow.shared.removeListener(_onFeishuFlowChanged);
     _feishu?.dispose();
     _notificationsEnabledSub?.cancel();
@@ -1626,91 +1945,31 @@ class _AppShellState extends State<AppShell>
                 standby: _feishu?.standby,
                 onClaim: () => unawaited(_feishu?.claim()),
               ),
+              onOpenLocalAi: () => showAgentPanel(context),
             ),
             // ── Active workspace content ──────────────────────
             Expanded(
               // The Stack layers the persistent in-app notification
               // banners (top-right, hit-tested only on the cards)
-              // over whichever workspace the IndexedStack shows.
+              // over whichever workspace the IndexedStack shows. The
+              // LayoutBuilder hands each workspace the height of the
+              // area, which decides how tall the agent's reply gets.
               child: Stack(
                 children: [
-                  IndexedStack(
-                    index: _currentIndex.clamp(0, _workspaces.length - 1),
-                    children: [
-                      for (var i = 0; i < _workspaces.length; i++)
-                        () {
-                          // Capture the entry (not the loop index) so the
-                          // notification closures keep pointing at the
-                          // right workspace across reorders and removals —
-                          // the entry object is stable for the workspace's
-                          // lifetime.
-                          final entry = _workspaces[i];
-                          return TerminalWorkspace(
-                            key: entry.key,
-                            // Gate settings/theme setState on the focused
-                            // workspace so an offstage one doesn't pay an
-                            // O(M*K) rebuild on every setting change. The
-                            // offstage workspace still captures the new
-                            // value internally and re-apply on focus
-                            // (see TerminalWorkspaceState.didUpdateWidget).
+                  LayoutBuilder(
+                    builder: (context, constraints) => IndexedStack(
+                      index: _currentIndex.clamp(0, _workspaces.length - 1),
+                      children: [
+                        for (var i = 0; i < _workspaces.length; i++)
+                          _buildWorkspace(
+                            _workspaces[i],
                             isFocused: i == _currentIndex,
-                            name: entry.name,
-                            color: entry.color,
-                            availableShells: _shells ?? const <ShellProfile>[],
-                            // Notification pipeline plumbing: attention
-                            // events flow up with the workspace id
-                            // attached; viewed/closed hooks flow back down
-                            // to clear / purge unread state at the right
-                            // moments.
-                            onAttention: (surfaceId, attention) {
-                              _hub.handle(entry.id, surfaceId, attention);
-                              // Task results (OSC 133 `D`, gated by the
-                              // user's "tasks longer than" setting) go
-                              // to Feishu chats bound to this workspace.
-                              if (attention.kind ==
-                                  AttentionKind.commandFinished) {
-                                final d = attention.duration;
-                                final minSeconds = SettingsRuntime.instance
-                                    .store
-                                    .get<int>(SettingsRuntime
-                                        .instance
-                                        .catalog
-                                        .general
-                                        .notificationMinTaskSeconds);
-                                if (d != null &&
-                                    d.inSeconds >= minSeconds) {
-                                  _feishuBridge?.taskResultSink?.call(
-                                    FeishuTaskResult(
-                                      workspaceId: entry.id,
-                                      surfaceId: surfaceId,
-                                      exitCode: attention.exitCode,
-                                      duration: d,
-                                    ),
-                                  );
-                                }
-                              }
-                            },
-                            onSurfaceViewed: (surfaceId) =>
-                                _onSurfaceViewed(entry, surfaceId),
-                            onSurfaceClosed: (surfaceId) =>
-                                _hub.purgeSurface(surfaceId),
-                            // Window focus drives the DECSET 1004
-                            // focus-reporting protocol in every surface
-                            // (opencode drops notifications without it).
-                            windowFocus: _windowFocused,
-                            // Last-terminal close in this workspace asks
-                            // the user first, then — only on confirm —
-                            // tears down the tree and removes the entry
-                            // directly (no second prompt). The drawer ×
-                            // and Ctrl+Shift+W paths still go through
-                            // [_closeWorkspace] which calls the same
-                            // confirm helper.
-                            confirmCloseWorkspace: () =>
-                                _confirmWorkspaceClose(_currentIndex),
-                            onEmpty: () => _removeWorkspaceEntry(_currentIndex),
-                          );
-                        }(),
-                    ],
+                            height: constraints.hasBoundedHeight
+                                ? constraints.maxHeight
+                                : MediaQuery.sizeOf(context).height,
+                          ),
+                      ],
+                    ),
                   ),
                   InAppBannerOverlay(
                     hub: _hub,
@@ -1722,6 +1981,105 @@ class _AppShellState extends State<AppShell>
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// One workspace as the IndexedStack shows it: its terminals and,
+  /// below them, the local AI dock once the workspace has one. The dock
+  /// is laid out under the terminals, never over them, so opening it
+  /// moves the terminals up. [height] is the height of the workspace
+  /// area, which decides how tall the dock's reply gets.
+  ///
+  /// The callbacks capture [entry], which is stable for the workspace's
+  /// lifetime, so they keep pointing at the right workspace across
+  /// reorders and removals.
+  Widget _buildWorkspace(
+    _WorkspaceEntry entry, {
+    required bool isFocused,
+    required double height,
+  }) {
+    final agent = _agentEnabled ? entry.agent : null;
+    return SizedBox.expand(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: TerminalWorkspace(
+              key: entry.key,
+              // Gate settings/theme setState on the focused workspace
+              // so an offstage one doesn't pay a O(M*K) rebuild on
+              // every setting change. The offstage workspace still
+              // captures the new value internally and re-apply on focus
+              // (see TerminalWorkspaceState.didUpdateWidget).
+              isFocused: isFocused,
+              name: entry.name,
+              color: entry.color,
+              availableShells: _shells ?? const <ShellProfile>[],
+              // Notification pipeline plumbing: attention events flow
+              // up with the workspace id attached; viewed/closed hooks
+              // flow back down to clear / purge unread state at the
+              // right moments.
+              onAttention: (surfaceId, attention) {
+                _hub.handle(entry.id, surfaceId, attention);
+                // Task results (OSC 133 `D`, gated by the user's
+                // "tasks longer than" setting) go to Feishu chats bound
+                // to this workspace.
+                if (attention.kind == AttentionKind.commandFinished) {
+                  // A command this workspace's agent wrote ended in
+                  // one of its panes: its turn goes on from here,
+                  // whether or not this is the workspace on screen.
+                  entry.agent?.host.commandFinished(surfaceId, attention);
+                  final d = attention.duration;
+                  final minSeconds = SettingsRuntime.instance.store
+                      .get<int>(
+                        SettingsRuntime.instance.catalog.general.notificationMinTaskSeconds,
+                      );
+                  if (d != null && d.inSeconds >= minSeconds) {
+                    _feishuBridge?.taskResultSink?.call(
+                      FeishuTaskResult(
+                        workspaceId: entry.id,
+                        surfaceId: surfaceId,
+                        exitCode: attention.exitCode,
+                        duration: d,
+                      ),
+                    );
+                  }
+                }
+              },
+              onSurfaceViewed: (surfaceId) =>
+                  _onSurfaceViewed(entry, surfaceId),
+              onSurfaceClosed: (surfaceId) => _hub.purgeSurface(surfaceId),
+              // Window focus drives the DECSET 1004 focus-reporting
+              // protocol in every surface (opencode drops notifications
+              // without it).
+              windowFocus: _windowFocused,
+              // Last-terminal close in this workspace asks the user
+              // first, then — only on confirm — tears down the tree and
+              // removes the entry directly (no second prompt). The
+              // drawer × and Ctrl+Shift+W paths still go through
+              // [_closeWorkspace] which calls the same confirm helper.
+              confirmCloseWorkspace: () =>
+                  _confirmWorkspaceClose(_currentIndex),
+              onEmpty: () => _removeWorkspaceEntry(_currentIndex),
+              // The tab bars' Local AI button, there while the agent is
+              // on, with the dock's state for it to show.
+              onToggleAgent: _agentEnabled ? _toggleAgentPanel : null,
+              agentOpen: agent?.open ?? false,
+            ),
+          ),
+          if (agent != null)
+            AgentDock(
+              key: agent.dockKey,
+              session: agent.session,
+              open: agent.open,
+              onClose: () => _closeAgentPanel(entry),
+              workspaceHeight: height,
+              models: _agentModels,
+              engineNotice: _agentEngineNotice(),
+              copyOnSelect: _agentCopyOnSelect,
+            ),
+        ],
       ),
     );
   }
@@ -1765,6 +2123,10 @@ class _WorkspaceDrawer extends StatelessWidget {
   /// being the first.
   final VoidCallback onOpenMobileApp;
 
+  /// Opens the Local AI panel (drawer button below "Mobile App") —
+  /// the on-device agent's models and probes.
+  final VoidCallback onOpenLocalAi;
+
   /// Feishu connection state for the drawer dot — green while this
   /// instance holds the connection, amber while another does, no
   /// dot when no bot is bound.
@@ -1789,6 +2151,7 @@ class _WorkspaceDrawer extends StatelessWidget {
     required this.updateModel,
     required this.updateController,
     required this.onOpenMobileApp,
+    required this.onOpenLocalAi,
     this.feishuLink,
     this.availableShells = const <ShellProfile>[],
   });
@@ -1996,6 +2359,51 @@ class _WorkspaceDrawer extends StatelessWidget {
                         const SizedBox(width: 6),
                         Text(
                           'Mobile App',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          // Local AI entry below the Mobile App button — opens the
+          // on-device agent's panel (models, probes). Same chrome as
+          // the entries around it; the whole row is the click target,
+          // not just the glyph and the label.
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onOpenLocalAi,
+              child: Tooltip(
+                message: 'Local AI',
+                child: Container(
+                  height: 28,
+                  margin: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+                  decoration: BoxDecoration(
+                    color: Colors.transparent,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: palette.rowSurface, width: 1),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.auto_awesome,
+                        size: 16,
+                        color: palette.brightness == Brightness.dark
+                            ? palette.textMuted
+                            : palette.textBody,
+                      ),
+                      if (!collapsed) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          'Local AI',
                           style: TextStyle(
                             fontSize: 11,
                             color: palette.textSecondary,
@@ -3067,4 +3475,79 @@ class _AppShellFeishuBridge implements FeishuHostBridge {
           {int rows = 400}) =>
       _focusedTerminal(workspaceId)?.captureTuiCloneText(rows: rows) ??
       Future<List<String>?>.value();
+}
+
+/// The agent's view of one workspace's focused pane
+/// ([AgentTerminalHost]), built on the same calls as the Feishu bridge
+/// above. Each member resolves the focused pane when it is called, in
+/// the workspace it was made for: a conversation's commands go to its
+/// own workspace, whichever workspace is on screen.
+class _AppShellAgentBridge implements AgentTerminalHost {
+  _AppShellAgentBridge(this.workspace);
+
+  final _WorkspaceEntry workspace;
+
+  /// The bridge's listener for command ends, fed from the workspace's
+  /// `onAttention` callback.
+  void Function(String surfaceId, AgentCommandResult result)? _commandSink;
+
+  TerminalWorkspaceState? get _state => workspace.key.currentState;
+
+  octodo_terminal_view.TerminalViewState? get _view =>
+      _state?.getFocusedTerminalViewState();
+
+  @override
+  List<String>? visibleScreenLines() => _view?.visibleScreenLines();
+
+  @override
+  String? selectionText() => _view?.selectionTextPublic();
+
+  @override
+  String? get focusedCwd {
+    final surface = _state?.getFocusedSurface();
+    if (surface == null) return null;
+    // OSC 7-tracked cwd, else the spawn directory; '~' marks a WSL
+    // home that is not known, as in the Feishu bridge.
+    final initial = surface.initialCwd;
+    return surface.currentCwd ?? (initial == '~' ? null : initial);
+  }
+
+  @override
+  bool inAltScreen() => _view?.inAltScreen ?? false;
+
+  @override
+  String? get focusedSurfaceId => _state?.getFocusedSurface()?.id;
+
+  @override
+  void writeLine(String line) {
+    // Enter is CR (0x0d) in the terminal; a lone LF does not submit
+    // the line in PSReadLine (see the Feishu bridge's `runCommand`).
+    _view?.writeToPtyPublic(Uint8List.fromList(utf8.encode('$line\r')));
+  }
+
+  @override
+  bool focusPane(AgentPaneDirection direction) {
+    final state = _state;
+    if (state == null) return false;
+    state.focusPaneInDirectionPublic(
+      PaneDirection.values.byName(direction.name),
+    );
+    return true;
+  }
+
+  @override
+  void watchCommandFinished(
+    void Function(String surfaceId, AgentCommandResult result) sink,
+  ) => _commandSink = sink;
+
+  /// An OSC 133 `D` mark arrived in one of the workspace's panes.
+  void commandFinished(String surfaceId, TerminalAttention attention) {
+    _commandSink?.call(
+      surfaceId,
+      AgentCommandResult(
+        exitCode: attention.exitCode,
+        duration: attention.duration,
+      ),
+    );
+  }
 }

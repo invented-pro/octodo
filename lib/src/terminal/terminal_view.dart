@@ -1827,7 +1827,7 @@ class TerminalViewState extends State<TerminalView> {
     // Nushell on Windows: ConPTY eats OSC 7, so we can't get cwd from
     // the engine's workingDir. Instead, parse it from the OSC 2 title,
     // which Nushell sets to the cwd (abbreviated with ~ for home).
-    // Format: "~/src/octodo" or "C:\Users\qisha\src\octodo" or
+    // Format: "~/src/octodo" or "C:\Users\me\src\octodo" or
     //         "~/src/octodo> cd" (after running a command).
     if (profile.isNushell) {
       final cwd = _extractCwdFromNuTitle(title);
@@ -1861,7 +1861,7 @@ class TerminalViewState extends State<TerminalView> {
   /// (so it wins over any title set by oh-my-posh / starship).
   /// Parsing is the inverse of that emission.
   ///
-  /// Format: `PowerShell - C:\Users\qisha\src\octodo`
+  /// Format: `PowerShell - C:\Users\me\src\octodo`
   ///
   /// Returns null when the title doesn't match the expected shape —
   /// e.g. the user manually redefined `prompt` mid-session and the
@@ -2365,6 +2365,10 @@ class TerminalViewState extends State<TerminalView> {
   // `lib/src/shortcuts/app_shortcuts.dart` for the full reasoning.
 
   void copySelectionToClipboardPublic() => _copySelectionToClipboard();
+
+  /// The pane's selection as plain text, or null when nothing is
+  /// selected. The agent's palette offers it as context.
+  String? selectionTextPublic() => _engine.selectionText();
   void pasteFromClipboardPublic() => _pasteFromClipboard();
   // Font zoom (`Ctrl+=` / `Ctrl++` / `Ctrl+-` / `Ctrl+0` and the
   // `Ctrl+Shift+…` variants) is owned by alacritty itself — we

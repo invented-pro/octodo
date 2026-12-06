@@ -32,6 +32,16 @@ set(CMAKE_CXX_FLAGS_PROFILE "${CMAKE_CXX_FLAGS_RELEASE}")
 # Use Unicode for all projects.
 add_definitions(-DUNICODE -D_UNICODE)
 
+# Read every source as UTF-8, whatever the system's code page is. MSVC
+# otherwise decodes a source without a byte-order mark with the ANSI
+# code page, so on a machine set to a legacy one (936 on a Chinese
+# Windows) a plugin source holding an em dash fails with C4819, which
+# /WX in APPLY_STANDARD_SETTINGS turns into an error. connectivity_plus,
+# a dependency of the on-device AI engine's model downloader, is the
+# first such plugin. Must come before the subdirectories below so the
+# plugins inherit it; the runner already passes /utf-8 on its own.
+add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+
 # Compilation settings that should be applied to most targets.
 #
 # Be cautious about adding new options here, as plugins use this function by

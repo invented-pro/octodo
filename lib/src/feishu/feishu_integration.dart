@@ -2761,7 +2761,7 @@ class _OutputCapture {
   }
 
   /// What the common shells print while waiting for input:
-  /// PowerShell (`PS C:\Users\Sun>`), cmd (`C:\>`), and the usual
+  /// PowerShell (`PS C:\Users\me>`), cmd (`C:\>`), and the usual
   /// unix sigils ($, >, %, ❯, ➜) at the end of a short line.
   /// Deliberately loose: a false positive costs one early reply,
   /// a false negative delays the reply to the hard cap.

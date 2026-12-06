@@ -39,6 +39,7 @@ class SettingsCatalog {
   final terminal = TerminalSettingsSection();
   final shortcuts = ShortcutSettingsSection();
   final update = UpdateSettingsSection();
+  final agent = AgentSettingsSection();
 
   /// All settings in declaration order. Used by the settings UI
   /// to build the section list and by the schema validator.
@@ -47,6 +48,7 @@ class SettingsCatalog {
     yield* terminal.all;
     yield* shortcuts.all;
     yield* update.all;
+    yield* agent.all;
   }
 }
 
@@ -434,5 +436,24 @@ class UpdateSettingsSection {
     yield autoCheck;
     yield repository;
     yield fallbackUrl;
+  }
+}
+
+/// The on-device agent's switch (docs/ai-integration-plan.md, section
+/// 4.2). The drawer's Local AI panel shows it, not the Settings dialog,
+/// which is also where models are installed and activated.
+class AgentSettingsSection {
+  final enabled = BoolSetting(
+    'agent.enabled',
+    defaultValue: false,
+    title: 'Enable the local AI agent',
+    subtitle: 'Ask about the focused terminal with Ctrl+Shift+I '
+        '(Cmd+Shift+I on macOS). The model runs on this machine and '
+        'nothing leaves it.',
+    icon: Icons.auto_awesome,
+  );
+
+  Iterable<Setting<dynamic>> get all sync* {
+    yield enabled;
   }
 }

@@ -133,6 +133,23 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for unit tests, lint policies, and our 
 | `Ctrl+Shift+1` … `9` | `Cmd+Shift+1` … `9` | Jump directly to workspace N                    |
 | `F11`                | `Ctrl+Cmd+F`        | Toggle fullscreen mode                          |
 | `Ctrl+Shift+Q`       | `Cmd+Shift+Q`       | Quit application                                |
+| `Ctrl+Shift+I`       | `Cmd+Shift+I`       | Local AI panel (agent enabled in Local AI)   |
+| `Ctrl+Shift+A`       | `Cmd+Shift+A`       | Copy the last local AI reply                    |
+
+The two local AI keys exist only after **Enable the local AI agent** is
+switched on. That switch and the models live in the Local AI panel (the drawer
+entry below Mobile App), not in Settings. Each workspace's tab bars also have a
+Local AI button that opens and closes the panel, like `Ctrl+Shift+I`. Inside
+the palette: `Enter` sends, `Tab` attaches the focused pane as context, `/new`
+starts a new conversation, and `Esc` closes it. The panel docks below the
+terminals of its workspace and moves them up; drag the line between them to
+resize it, and double-click the line to reset. Each workspace keeps its own
+conversation. A command the agent proposes runs at once; its row shows the
+command while it runs, and `Esc` there stops the agent's turn. Its buttons
+are icons, and each says what it does in a tooltip. Selecting text in its
+reply copies it, as in a terminal. The Windows package leaves out the engine's
+libraries (255 MB): they are downloaded the first time the agent is switched on,
+and everything the agent downloads is kept under `~/.config/Octodo/ai/`.
 
 ### Panes (Splitting & Focus)
 

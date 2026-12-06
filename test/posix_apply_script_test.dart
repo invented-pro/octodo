@@ -127,7 +127,7 @@ void main() {
         extractDirPath: '/tmp/updates/2.1.2/extracted',
         bundlePath: '/Applications/Octodo.app',
         sentinelPath: '/tmp/octodo_apply_crash.log',
-        homeDir: '/Users/sun',
+        homeDir: '/Users/me',
         expectedDigestHex: 'ab' * 32,
         codeSignRequirement: 'anchor apple generic and '
             'certificate leaf[subject.OU] = "P2HUSGVD3W"',
@@ -138,7 +138,7 @@ void main() {
         '/tmp/updates/2.1.2/extracted',
         '/Applications/Octodo.app',
         '/tmp/octodo_apply_crash.log',
-        '/Users/sun',
+        '/Users/me',
         'ab' * 32,
         'anchor apple generic and '
             'certificate leaf[subject.OU] = "P2HUSGVD3W"',
@@ -152,7 +152,7 @@ void main() {
         extractDirPath: '/x',
         bundlePath: '/Applications/Octodo.app',
         sentinelPath: '/s',
-        homeDir: '/Users/sun',
+        homeDir: '/Users/me',
       );
       expect(argv, hasLength(8));
       expect(argv[6], '');
@@ -189,7 +189,7 @@ void main() {
         bundleRoot: Directory('/Applications/Octodo.app'),
         scriptFile: File(p.join(staging.path, 'apply.sh')),
         sentinelFile: File(p.join(tmp.path, 'sentinel.log')),
-        homeDir: '/Users/sun',
+        homeDir: '/Users/me',
         starter: (exe, args) async {
           seenExe = exe;
           seenArgs = args;
@@ -208,7 +208,7 @@ void main() {
         p.join(staging.path, 'extracted'),
         '/Applications/Octodo.app',
         p.join(tmp.path, 'sentinel.log'),
-        '/Users/sun',
+        '/Users/me',
         // No verified digest on this legacy-style call → empty 7th.
         '',
         // No codesign requirement either (legacy callers don't pass

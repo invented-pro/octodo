@@ -584,6 +584,25 @@ class TerminalBindings {
   }
 }
 
+/// The local AI agent's two keys (docs/ai-integration-plan.md, 4.1).
+///
+/// The app shell merges these only while `agent.enabled` is on, so a
+/// user who leaves the agent off never sees them. `Ctrl+Shift+I` is "I"
+/// for inline reply; today terminal programs receive it as their own
+/// key, and with the agent on Octodo keeps it. `Ctrl+Shift+Space` is
+/// not touched.
+class AgentBindings {
+  static Map<ShortcutActivator, VoidCallback> build({
+    required VoidCallback togglePalette,
+    required VoidCallback copyLastReply,
+  }) {
+    return {
+      primary(LogicalKeyboardKey.keyI, shift: true): togglePalette,
+      primary(LogicalKeyboardKey.keyA, shift: true): copyLastReply,
+    };
+  }
+}
+
 /// Cardinal direction for `Ctrl/Cmd+Shift+arrow` pane focus.
 enum PaneDirection { up, down, left, right }
 
@@ -699,6 +718,16 @@ List<ShortcutInfo> get allShortcuts => [
     category: 'App',
     description: 'Vi mode (reserved — coming soon)',
     activator: primary(LogicalKeyboardKey.space, shift: true),
+  ),
+  ShortcutInfo(
+    category: 'App',
+    description: 'Local AI palette (while the agent is enabled)',
+    activator: primary(LogicalKeyboardKey.keyI, shift: true),
+  ),
+  ShortcutInfo(
+    category: 'App',
+    description: 'Copy last local AI reply (while the agent is enabled)',
+    activator: primary(LogicalKeyboardKey.keyA, shift: true),
   ),
 
   // ── Workspace scope ──────────────────────────────────

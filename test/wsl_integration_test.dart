@@ -111,9 +111,9 @@ void main() {
     test('drive-letter path with backslashes', () {
       expect(
         TerminalWorkspaceState.windowsPathToWslPathForTest(
-          r'C:\Users\Sun\AppData\Local\Temp\octodo_zsh_integration\home_s1',
+          r'C:\Users\me\AppData\Local\Temp\octodo_zsh_integration\home_u1',
         ),
-        '/mnt/c/Users/Sun/AppData/Local/Temp/octodo_zsh_integration/home_s1',
+        '/mnt/c/Users/me/AppData/Local/Temp/octodo_zsh_integration/home_u1',
       );
     });
 
