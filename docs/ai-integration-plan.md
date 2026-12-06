@@ -1,6 +1,7 @@
 # Local AI integration plan (Octodo × flutter_edge_ai)
 
-Status: approved 2026-11-24. Phase 0 in progress on branch `ai`.
+Status: approved 2026-11-24. Phases 0 and 1 are built on branch `ai`.
+Phase 0's run on a device is still outstanding (section 3.5).
 
 The decisions are recorded in section 2. Upstream facts below were
 checked against the flutter_edge_ai documentation on 2026-11-24
@@ -11,8 +12,8 @@ relying on a version or a model status.
 
 Bring a local, on-device AI agent into Octodo. The user asks a
 question in a palette inside the terminal window. The model reads the
-focused pane, proposes a command as a rehearsal line, runs it only
-after the user presses Enter, and answers inline.
+focused pane, runs the command it proposes, and answers inline. A
+command runs at once; its row shows it while it runs.
 
 Everything runs on the user's machine through
 [flutter_edge_ai](https://flutteredge.ai). No request leaves the
@@ -105,7 +106,7 @@ The rest of the new packages are Dart only.
 
 | # | Topic | Decision |
 |---|---|---|
-| 1 | Inline replies | A Flutter layer over the pane, not text written into the terminal buffer. |
+| 1 | Inline replies | A Flutter area under the pane, not text written into the terminal buffer. |
 | 2 | Agent package | No `flutter_edge_ai_agent`. The session is built on the core package's function calling. |
 | 3 | `Ctrl+Shift+Space` | Unchanged. It stays the "Vi mode (reserved — coming soon)" placeholder. The AI palette opens with `Ctrl+Shift+I`. |
 | 4 | macOS minimum | Raised from 12.0 to 14.0, as the engine package requires. |
@@ -113,13 +114,14 @@ The rest of the new packages are Dart only.
 
 Why:
 
-1. **Replies as a layer.** The design document wanted replies inside
-   the buffer history. The buffer mirrors the shell's own output, so
-   injected rows would desynchronise the shell's cursor and its next
-   redraw would garble the reply. The layer keeps the specified look
-   and keeps shell copy-paste clean. Acceptance criterion 4 therefore
-   reads "never leaves the terminal window" instead of "never leaves
-   the terminal buffer".
+1. **Replies as an area of their own.** The design document wanted
+   replies inside the buffer history. The buffer mirrors the shell's own
+   output, so injected rows would desynchronise the shell's cursor and
+   its next redraw would garble the reply. A Flutter area keeps
+   shell copy-paste clean. It is laid out under the terminals rather
+   than floated over them, so it covers no output either (section 4.6).
+   Acceptance criterion 4 therefore reads "never leaves the terminal
+   window" instead of "never leaves the terminal buffer".
 2. **No agent package.** `flutter_edge_ai_agent` depends on a webview
    plugin, a notifications plugin and a calendar plugin, and is built
    around SKILL.md skills. The core package's function calling covers
@@ -195,7 +197,9 @@ at all the extra attempts only delay the mirror.
   updates.
 
 In Phase 0 the manager is reachable only from the drawer's "Local AI"
-panel, a standalone dialog that holds the developer page.
+panel, a standalone dialog. Since Phase 1 it is also where everything
+else about the agent is decided: the switch that enables it, the models
+and the developer page.
 
 ### 3.5 Proof that it works
 
@@ -222,14 +226,19 @@ work.
 
 ## 4. Phase 1: the UI
 
-Everything mounts at app level, next to the existing in-app
-notification banner in `AppShell`, so it survives workspace switches.
+Everything is scoped to a workspace. The app shell gives each workspace
+its own session and its own dock (`lib/ui/agent/agent_dock.dart`),
+laid out under the workspace's terminals, so each workspace keeps its
+own conversation and its own open or closed state.
 
 ### 4.1 Palette key
 
 `Ctrl+Shift+I` (`Cmd+Shift+I` on macOS), "I" for inline reply.
 
 - Bound in `AppShellBindings` only while the agent is enabled.
+- Every pane's tab bar shows a Local AI button, next to new tab / split
+  / maximize, that does what the key does. It is there only while the
+  agent is enabled, and lit while the workspace's dock is open.
 - Listed in Settings → Shortcuts (`allShortcuts` in
   `lib/src/shortcuts/app_shortcuts.dart`), in the README shortcut table
   and in `test/app_shortcuts_test.dart`.
@@ -237,64 +246,227 @@ notification banner in `AppShell`, so it survives workspace switches.
 
 ### 4.2 UI
 
-- **Command palette:** a single-line input docked at the bottom of the
-  workspace area.
+- **Dock:** a strip under the terminals of the workspace, part of its
+  layout. Opening it moves the terminals up and they get a smaller
+  area; nothing on screen is covered. It holds the palette, the reply
+  area and, on first use, the model list, and it has a tone of its own:
+  the theme's green over its surfaces and for its text.
+- **Divider:** the line between the terminals and the dock. Drag it to
+  move the boundary, as with a split between panes; a double-click puts
+  it back. The dock stops at the terminals' 160 px and never outgrows
+  the workspace: what does not fit under the divider scrolls (the model
+  list of a first run can be taller than a short workspace). The reply
+  area stops short of the dock's height by what the divider, the gaps
+  and the palette bar need, so the palette stays in view.
+- **Command palette:** a single-line input at the bottom of the dock.
   - `Enter` sends.
-  - `Esc` closes it and returns focus to the terminal.
+  - `Esc` closes the dock and returns focus to the terminal.
   - `Tab` attaches the selection or the last N lines of the focused
     pane as context.
   - Keys go to the input, never to the shell.
   - On first use with no model, it shows the five models with size and
     status, then download progress.
-- **Inline reply:** streams at the bottom of the pane area in the
-  terminal's font, with a cyan left rule, italic and dimmed. It is
-  selectable and `Ctrl+Shift+A` copies the last reply. It stays until
-  `Esc` or the next question. It is a layer over the pane.
-- **Rehearsal row:** `▸ $ cargo test   [Enter run · Esc cancel]`, grey
-  italic, above the palette position. `Enter` runs exactly the shown
-  line; `Esc` sends nothing. Single-line commands only.
-- **Busy indicator:** animated dots inside the palette bar while the
-  model loads or works.
-- **Settings → Agent:** a new catalog section with an enable switch
-  (off by default), a model picker (E2B the default), and download,
-  delete and install-from-file. Switching it off closes the session and
-  the model and removes the shortcut.
+- **Reply area:** above the palette, in the terminal's font, upright and
+  in the dock's green. It is selectable: letting go of a selection
+  copies it, as in a terminal, by the same "Copy on select" setting
+  (`terminal.copyOnSelect`), and `Ctrl+C` copies too.
+  `Ctrl+Shift+A` copies the active workspace's last reply. It stays
+  until `Esc` or the next question. It is a quarter of the workspace
+  (between 88 and 320 px) until the divider is dragged, and keeps its
+  height while a reply streams in, so the terminals never shift as
+  tokens arrive. Its least height leaves room for a line of reply and
+  the command row.
+- **Command row:** `▸ $ cargo test`, at the bottom of the reply area, so
+  a proposed command moves nothing. The command runs at once; `Esc` ends
+  the turn, not the command. Single-line commands only.
+- **Busy indicator:** animated dots while the model loads or works, and
+  only then.
+- **Buttons:** icons, never words. Each has a tooltip that says what it
+  does. In the dock: send, stop, attach the pane (a paperclip for its
+  screen, quotation marks for its selection), install and use a model.
+  In the panel: install, delete, cancel a download, the three probes,
+  install from a file, copy the reports and clear the output.
+- **Model rows:** a radio button sits at the start of each row of the
+  panel's MODELS card: filled for the active model, empty for one that
+  is installed and can be chosen. Clicking the row chooses the model,
+  and the row is tinted under the pointer while a click would. The
+  active model's row is tinted, as the Settings dialog tints the
+  sidebar entry it is on. Deleting is the one button at the row's end,
+  and it asks first.
+- **Local AI panel:** everything about the agent is decided here and the
+  Settings dialog has no Agent section. At the top sits the switch that
+  enables the agent (off by default). Installing, activating, deleting
+  and installing from a file are here too. Switching the agent off
+  closes every workspace's conversation and removes the shortcut and the
+  tab bars' button.
 
 ### 4.3 Session and tools
 
 Code lives in `lib/src/agent/` and stays UI-free, as `CONTRIBUTING.md`
 requires.
 
-- **`AgentSession`:** one instance for the life of the app, holding one
-  model and one conversation with the full history. It is created on
-  first use and runs on the core package's
-  `generateChatResponseWithTools`. The tool callback is asynchronous,
-  and the rehearsal is that callback waiting for `Enter` or `Esc`.
+- **`AgentSession`:** one per workspace, holding one conversation with
+  the full history over that workspace's focused pane. The shell makes
+  it when the dock is first opened there; it goes when the workspace
+  closes or the agent is switched off. It holds no model until the first
+  question and runs on the core package's
+  `generateChatResponseWithTools`. The chats of all workspaces sit on
+  the one model the runtime keeps, and the engine answers them one at a
+  time. The tool callback is asynchronous.
 - **`TerminalBridge`:** pure Dart. It reuses what the Feishu remote
   control already uses in `lib/main.dart`: screen lines, PTY write, the
   full-screen flag, the output tap and the exit code from the existing
   command-completion signal.
 - **Tools:**
-  - `read_terminal_buffer` runs without confirmation.
-  - `run_command` is always rehearsed and refused while a full-screen
-    program is running.
-  - `focus_pane` is rehearsed.
+  - `read_terminal_buffer` reads the pane and writes nothing.
+  - `run_command` runs the moment the model proposes it, and is refused
+    while a full-screen program is running.
+  - `focus_pane` moves the focus at once.
 
 ### 4.4 Tests
 
 - session lifecycle with a fake backend;
-- rehearsal on `Enter` and `Esc`;
+- a command runs at once, and `Esc` during it ends the turn;
 - screen text identical before and after a question;
 - palette key routing;
 - the palette key is bound only when the agent is enabled;
-- settings rows;
+- the Local AI panel: the switch, choosing a model by clicking its row,
+  the tint on the active model's row and under the pointer, and
+  deleting: only after the dialog asks, never by choosing a row;
+- the dock: its keys, the space it takes, how the divider resizes it,
+  how its reply reads, and that letting go of a selection copies it;
+- sessions of two workspaces: separate histories, each on its own panes;
 - model manager with a fake backend.
 
 ### 4.5 Acceptance
 
-The user asks, sees the rehearsal, confirms, and reads the result
-inline, all inside the terminal window with the keyboard. With the
-agent off, the app behaves exactly as before.
+The user asks, the proposed command runs, and the result is read inline,
+all inside the terminal window with the keyboard. The user can drag the
+line between the terminals and the agent's panel. With the agent off, the
+app behaves exactly as before.
+
+### 4.6 Phase 1 as built
+
+Decisions taken while building Phase 1:
+
+- **A proposed command runs at once.** The plan had every command
+  rehearsed; in use that was a prompt on every command. The row now
+  shows the command while it runs, and Esc there ends the turn; it
+  cannot take the command back. Only one line runs, never over a
+  full-screen program, and the model is told to propose a command only
+  when it was asked for.
+- **Tab toggles the attachment** rather than sending: a button in the
+  palette shows whether the next question carries the pane, a paperclip
+  for its screen and quotation marks for its selection. `Enter` sends.
+- **Context size:** the selection when there is one, otherwise the last
+  80 visible rows without the blank ones at the end. The working
+  directory goes in with every question.
+- **Command end:** `run_command` returns when the pane's shell reports
+  OSC 133 `D`, with the exit code and duration; after 120 s without a
+  report it returns "still running" and the model reads the screen.
+- **History:** kept for the life of its workspace; `/new` starts another
+  conversation. When the context is full the session says so and asks
+  for `/new` instead of trimming.
+- **Keys are read on the field's own focus node** (`FocusNode.onKeyEvent`):
+  a focused `TextField` consumes Enter on every platform and Esc and Tab
+  on macOS, so an ancestor handler would not see them.
+
+Changes made after the first build of Phase 1, in use:
+
+- **Scoped to the workspace.** The first build had one conversation and
+  one palette for the whole app. Now each workspace has its own session
+  and dock, made when the dock is first opened there. A conversation's
+  tools act on its own workspace's focused pane, so a command proposed
+  after the user switched away goes to the terminal the question was
+  about. Each conversation holds its own context in the engine; upstream
+  measures about 37 MiB per idle session beyond the second for Gemma 4
+  E2B at a 4096 context, and answers one session at a time.
+- **Docked, not overlaid.** The palette used to float over the bottom
+  rows of the terminal. It is now laid out under the terminals, which
+  move up by its height. The reply area is always there once the dock
+  opens and keeps its height while a reply streams in, so the terminals
+  never shift as tokens arrive; the command row sits inside it, so a
+  proposed command moves nothing either.
+- **The line between the terminals and the dock can be dragged**, as a
+  split between panes is: the terminals keep at least 160 px and the
+  reply area a line and its command row, and a double-click puts the
+  boundary back. The height is remembered for as long as the workspace's
+  dock lives; it is not persisted. The dock caps its own height, since
+  a non-flex child of the workspace's column is measured with unbounded
+  height and could otherwise outgrow the workspace; what does not fit
+  under the divider scrolls.
+- **The pane is asked nothing while the dock builds.** The attachment
+  button's icon comes from whether the focused pane has a selection,
+  which the terminal answers by looking through its element tree. The
+  dock is built inside a `LayoutBuilder` of the app shell, and Flutter
+  does not allow that walk during a build, so the button reads the pane
+  when `Tab` attaches it and keeps that icon. The question itself
+  reads the pane again when it is sent.
+- **The dock has a tone of its own**: the theme's green (`accentGreen`),
+  laid over its surfaces and used for the reply text, the icon, the
+  cursor and the focus border. The reply was italic and dimmed with a
+  cyan rule, then the theme's blue; green sets the agent's area apart
+  from the terminals and from the rest of the chrome.
+- **Everything about the agent is in the Local AI panel.** Settings has
+  no Agent section. The one switch is a stored setting (`agent.enabled`)
+  that the panel shows. The model is the engine's own record of the
+  active one, so there is no `agent.model` setting to keep in step.
+- **A Local AI button sits on every pane's tab bar**, beside new tab /
+  split / maximize. It does what `Ctrl+Shift+I` does and is lit while
+  the workspace's dock is open.
+- **The keyboard goes back to where it was.** Leaving a workspace, or
+  the app losing focus, notes whether its dock had the keyboard; coming
+  back hands it to the dock again, or to the focused pane otherwise.
+- **The busy dots tick only while the agent works.** The ticker used to
+  run from the moment the palette existed, which kept the app redrawing
+  every frame.
+- **"Ask before running a command" is gone.** It existed for one build,
+  to bring the rehearsal back; with auto-run settled, the second switch
+  and its waiting row were removed. A settings file that still has
+  `agent.confirmCommands` can drop it.
+- **Letting go of a selection in the reply copies it.** A terminal
+  copies what was selected as soon as the mouse is let go (Copy on
+  select, on by default); the reply did not, so selecting there and
+  pasting elsewhere gave whatever was copied before. The reply follows
+  the same switch, which the shell hands the dock. Only a selection the
+  press itself made or changed is copied: a click on text that is
+  already selected copies nothing, and neither does a selection made in
+  a reply that has since been replaced. `Ctrl+C` copies as before.
+- **The buttons are icons**, in the dock and in the panel, and each
+  says what it does in a tooltip. They were text buttons, which took
+  more room than the thing they did. The attachment button is a
+  paperclip for the pane's screen and quotation marks for its
+  selection.
+- **A model is chosen at the start of its row.** Activating and
+  deleting were two icon buttons side by side at the row's end, one
+  slip of the pointer apart, and deleting takes away a file that can be
+  gigabytes from a download. The choice is now the radio button at the
+  row's start, and the row itself can be clicked; deleting is the one
+  button at the row's end. The active model's row is tinted, so it is
+  plain which one a click is not needed for, and a row that a click
+  would choose is tinted half as much under the pointer.
+- **Deleting a model asks first**, in the app's usual confirm dialog,
+  with Cancel holding the keyboard. The buttons being far apart was not
+  enough: a stray click on the one button left at the row's end still
+  took away a model that may be gigabytes from a download. For the
+  active model the dialog also says that no model is active afterwards,
+  which the engine does when it uninstalls the active one.
+- **The switch's help is two sentences.** It ended with "Off, the app
+  behaves exactly as before", which the switch being off already says.
+
+Where the code is:
+
+| Piece | File |
+|---|---|
+| The dock: palette, reply area, command row, first-run model list | `lib/ui/agent/agent_dock.dart` |
+| The Local AI panel: the switch, models, probes | `lib/ui/agent/agent_panel.dart` |
+| The icon buttons of the dock and the panel | `lib/ui/agent/agent_icon_button.dart` |
+| The tab bars' Local AI button | `lib/src/terminal/pane_tree.dart`, `lib/src/terminal/terminal_workspace.dart` |
+| `AgentSession`, `AgentChat`, `AgentChatFactory` | `lib/src/agent/agent_session.dart` |
+| `AgentTerminalHost`, `TerminalBridge` | `lib/src/agent/terminal_bridge.dart` |
+| The three tools and the system instruction | `lib/src/agent/agent_tools.dart` |
+| `AgentBindings` | `lib/src/shortcuts/app_shortcuts.dart` |
+| The host over one workspace's focused pane, the agent of each workspace, the wiring | `lib/main.dart` (`_WorkspaceAgent`, `_AppShellAgentBridge`, `_initAgent`) |
 
 ## 5. Later phases
 
@@ -303,7 +475,8 @@ As in the original design document:
 - **Phase 2:** companion character (six states, minimal animation,
   status line, hide option).
 - **Phase 3:** project memory and multi-workspace (per-project memory
-  injected into each question, background task badge).
+  injected into each question, background task badge). Conversations
+  are already per workspace.
 - **Phase 4:** permissions (three tiers, double confirmation for
   dangerous commands, cancel window).
 - **Phase 5:** extras (voice, diff cards, selection questions,
@@ -329,6 +502,7 @@ existing behaviour. None is needed until these phases:
 | New plugin code has to build on all four targets. | Phase 0 check 1. |
 | macOS 12 and 13 users who take the update get an app that will not start. | Accepted (decision 5). |
 | Inference slows when the macOS app is in the background. | Only matters for Phase 3; the framework documents the fix. |
+| Every workspace with a conversation holds its own context in the engine, and they are answered one at a time. | A workspace holds one only once a question was asked there, and loses it when it closes or the agent is switched off. No cap yet; measure on a device before adding more. |
 
 ## 7. Sources
 

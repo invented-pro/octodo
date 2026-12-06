@@ -227,6 +227,15 @@ class TerminalWorkspace extends StatefulWidget {
   /// window as always focused.
   final ValueListenable<bool>? windowFocus;
 
+  /// Shows a Local AI button in every pane's tab bar that calls this,
+  /// as `Ctrl+Shift+I` does. Null hides the button; the app shell
+  /// passes it while the agent is enabled.
+  final VoidCallback? onToggleAgent;
+
+  /// Whether the workspace's Local AI dock shows, for the button to
+  /// say so. Ignored without [onToggleAgent].
+  final bool agentOpen;
+
   const TerminalWorkspace({
     super.key,
     this.name = 'Workspace',
@@ -242,6 +251,8 @@ class TerminalWorkspace extends StatefulWidget {
     this.onSurfaceViewed,
     this.onSurfaceClosed,
     this.windowFocus,
+    this.onToggleAgent,
+    this.agentOpen = false,
   });
 
   @override
@@ -2494,6 +2505,8 @@ function prompt {
                   onDefaultShellChanged: _openShellFromSelector,
                   isMaximized: _isMaximized,
                   onToggleMaximize: _toggleMaximize,
+                  onToggleAgent: widget.onToggleAgent,
+                  agentOpen: widget.agentOpen,
                 ),
         ),
       ),

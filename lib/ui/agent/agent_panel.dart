@@ -1,9 +1,12 @@
 // The Local AI panel — a standalone dialog opened from the drawer's
-// "Local AI" entry, below "Mobile App". It holds the on-device agent's
-// developer page (docs/ai-integration-plan.md, section 3.4): the
-// engine's state, the model picker with install / activate / delete,
+// "Local AI" entry, below "Mobile App". Everything about the on-device
+// agent is decided here and nowhere else: the switch that enables it,
+// the model picker (a row is clicked to choose its model, and install
+// and delete are its buttons), and the developer
+// page of docs/ai-integration-plan.md, section 3.4: the engine's state,
 // the probes of `agent_probe.dart`, install-from-file and the output
-// log.
+// log. Its buttons are icons, and their words are in their tooltips
+// (`AgentIconButton`).
 //
 // Phase 0 uses it to install the picker's models, to switch between
 // them and to run the probes by hand; "Copy JSON" puts the
@@ -30,9 +33,12 @@ import '../../src/agent/agent_models.dart';
 import '../../src/agent/agent_probe.dart';
 import '../../src/agent/agent_runtime.dart';
 import '../../src/agent/model_manager.dart';
+import '../../src/settings/settings_runtime.dart';
 import '../../src/theme/palette_context.dart';
 import '../settings/chrome/settings_card.dart';
 import '../settings/chrome/settings_row.dart';
+import '../settings/widgets/trailing_widgets.dart' show BoolToggleTrailing;
+import 'agent_icon_button.dart';
 
 /// Where a probe runs the active model.
 enum ProbeTarget {
@@ -58,7 +64,14 @@ enum ProbeTarget {
 }
 
 class AgentPanel extends StatefulWidget {
-  const AgentPanel({super.key});
+  const AgentPanel({super.key, this.modelsWhenReady = _engineModels});
+
+  /// Where the panel gets the model manager once the engine is
+  /// registered: the engine's own, unless a test brings another.
+  final Future<ModelManager> Function() modelsWhenReady;
+
+  static Future<ModelManager> _engineModels() =>
+      AgentRuntime.instance.modelsWhenReady;
 
   @override
   State<AgentPanel> createState() => _AgentPanelState();
@@ -77,6 +90,11 @@ class _AgentPanelState extends State<AgentPanel> {
   /// the manager's watchdog waits for five minutes without progress.
   CancelToken? _downloadToken;
 
+  /// The model whose row the pointer is on. A row is tinted under the
+  /// pointer when a click would choose it, lighter than the active
+  /// model's row.
+  String? _hoveredModel;
+
   final _promptController = TextEditingController(
     text: 'In one sentence, what does "git stash" do?',
   );
@@ -92,7 +110,7 @@ class _AgentPanelState extends State<AgentPanel> {
 
   Future<void> _attach() async {
     try {
-      final models = await AgentRuntime.instance.modelsWhenReady;
+      final models = await widget.modelsWhenReady();
       if (!mounted) return;
       models.addListener(_onModelsChanged);
       setState(() => _models = models);
@@ -161,14 +179,10 @@ class _AgentPanelState extends State<AgentPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SettingsSectionHeader('ON-DEVICE AGENT'),
-        SettingsCard(children: [_engineRow()]),
+        SettingsCard(children: [_agentSwitchRow(), _engineRow()]),
         if (models != null) ...[
           const SettingsSectionHeader('MODELS'),
-          SettingsCard(
-            children: [
-              for (final status in models.statuses) _modelRow(status),
-            ],
-          ),
+          SettingsCard(children: _modelRows(models)),
           const SettingsSectionHeader('PROBES'),
           SettingsCard(children: [_promptRow(), _targetRow()]),
           const SettingsSectionHeader('INSTALL FROM FILE'),
@@ -177,6 +191,19 @@ class _AgentPanelState extends State<AgentPanel> {
         const SettingsSectionHeader('OUTPUT'),
         SettingsCard(children: [_logActions(), _logView(context)]),
       ],
+    );
+  }
+
+  /// The agent's switch, which the Settings dialog does not show.
+  Widget _agentSwitchRow() {
+    final runtime = SettingsRuntime.instance;
+    final setting = runtime.catalog.agent.enabled;
+    return SettingsCardRow(
+      jsonKey: setting.key,
+      title: setting.title,
+      subtitle: setting.subtitle,
+      leadingIcon: setting.icon,
+      trailing: BoolToggleTrailing(setting: setting, store: runtime.store),
     );
   }
 
@@ -203,75 +230,186 @@ class _AgentPanelState extends State<AgentPanel> {
     );
   }
 
-  Widget _modelRow(AgentModelStatus status) {
+  /// The MODELS card's rows. Each row is told whether it sits at an
+  /// end of the card, where its tint takes the card's corner.
+  List<Widget> _modelRows(ModelManager models) {
+    final statuses = models.statuses;
+    return [
+      for (final (index, status) in statuses.indexed)
+        _modelRow(
+          status,
+          first: index == 0,
+          last: index == statuses.length - 1,
+        ),
+    ];
+  }
+
+  /// One row per model. A model is chosen at the start of its row: by
+  /// the radio button there, or by the row itself. Deleting is the one
+  /// button at the row's end, as far from the choice as the row is
+  /// wide, since it takes the model away, and asks first. The active
+  /// model's row is tinted, and so is a row under the pointer when a
+  /// click would choose it.
+  Widget _modelRow(
+    AgentModelStatus status, {
+    required bool first,
+    required bool last,
+  }) {
     final palette = context.palette;
     final models = _models!;
     final model = status.model;
+    final state = status.state;
+    final active = state == AgentModelState.active;
     final idle = !_running && !status.busy;
+    // A click on the row chooses an installed model that is not the
+    // active one: the active one is chosen already, and a missing one
+    // is installed first.
+    final clickable = state == AgentModelState.installed && idle;
     final toolCalls = model.toolCalls == AgentToolCallMode.native
         ? 'native tool calls'
         : 'tool calls parsed from text';
-    return SettingsCardRow(
-      leadingIcon: status.state == AgentModelState.active
-          ? Icons.check_circle_outline
-          : Icons.memory_outlined,
+    final row = SettingsCardRow(
+      // A radio button for a model that is chosen, or can be.
+      leadingIcon: switch (state) {
+        AgentModelState.active => Icons.radio_button_checked,
+        AgentModelState.installed => Icons.radio_button_unchecked,
+        _ => Icons.memory_outlined,
+      },
       title: '${model.displayName}${model.isDefault ? ' (default)' : ''}',
       subtitle: '${formatAgentModelSize(model.file.sizeBytes)} · '
           '$toolCalls · ${_stateLabel(status)}',
+      onTap: clickable
+          ? () => _run(
+              'Activating ${model.displayName}',
+              () => models.activate(model),
+            )
+          : null,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
-        children: [
-          if (status.state == AgentModelState.downloading) ...[
+        children: switch (state) {
+          AgentModelState.downloading => [
             Text(
               '${status.progress ?? 0} %',
               style: TextStyle(color: palette.textSecondary, fontSize: 12),
             ),
-            TextButton(
+            const SizedBox(width: 4),
+            AgentIconButton(
+              icon: Icons.close,
+              tooltip: 'Cancel the download of ${model.displayName}',
+              color: palette.textSecondary,
               onPressed: _cancelDownload,
-              child: const Text('Cancel'),
             ),
-          ] else ...[
-            if (status.state == AgentModelState.missing)
-              TextButton(
-                onPressed: idle
-                    ? () => _run(
-                          'Installing ${model.displayName}',
-                          () {
-                            final token = CancelToken();
-                            _downloadToken = token;
-                            return models.install(model, cancelToken: token);
-                          },
-                        )
-                    : null,
-                child: const Text('Install'),
-              )
-            else ...[
-              if (status.state != AgentModelState.active)
-                TextButton(
-                  onPressed: idle
-                      ? () => _run(
-                            'Activating ${model.displayName}',
-                            () => models.activate(model),
-                          )
-                      : null,
-                  child: const Text('Activate'),
-                ),
-              TextButton(
-                onPressed: idle
-                    ? () => _run(
-                          'Removing ${model.displayName}',
-                          () => models.uninstall(model),
-                        )
-                    : null,
-                child: Text(
-                  'Delete',
-                  style: TextStyle(color: palette.accentPink),
-                ),
-              ),
-            ],
           ],
+          AgentModelState.missing => [
+            AgentIconButton(
+              icon: Icons.download_outlined,
+              tooltip: 'Install ${model.displayName}',
+              color: palette.accentBlue,
+              onPressed: idle
+                  ? () => _run(
+                        'Installing ${model.displayName}',
+                        () {
+                          final token = CancelToken();
+                          _downloadToken = token;
+                          return models.install(model, cancelToken: token);
+                        },
+                      )
+                  : null,
+            ),
+          ],
+          // Installed and active alike: only deleting.
+          _ => [
+            AgentIconButton(
+              icon: Icons.delete_outline,
+              tooltip: 'Delete ${model.displayName}',
+              color: palette.accentPink,
+              onPressed: idle ? () => _delete(model) : null,
+            ),
+          ],
+        },
+      ),
+    );
+    // The active model's row is tinted as the Settings dialog tints
+    // the sidebar entry it is on; a row that a click would choose is
+    // tinted half as much while the pointer is over it.
+    final Color? tint = active
+        ? palette.accentBlue.withValues(alpha: 0.20)
+        : clickable && _hoveredModel == model.fileName
+            ? palette.accentBlue.withValues(alpha: 0.10)
+            : null;
+    return MouseRegion(
+      onEnter: (_) => _setHovered(model.fileName),
+      onExit: (_) => _setHovered(null),
+      child: tint == null
+          ? row
+          : _tinted(row, tint, first: first, last: last),
+    );
+  }
+
+  void _setHovered(String? fileName) {
+    // A row reports the pointer as gone while the panel goes away.
+    if (!mounted || _hoveredModel == fileName) return;
+    setState(() => _hoveredModel = fileName);
+  }
+
+  /// [row] on a background of [tint]. The tint runs to the card's
+  /// edges, so at either end of the card it is cut to the card's
+  /// rounded corner: the card's radius (8) less its border (1).
+  Widget _tinted(
+    Widget row,
+    Color tint, {
+    required bool first,
+    required bool last,
+  }) {
+    const corner = Radius.circular(7);
+    return ClipRRect(
+      borderRadius: BorderRadius.vertical(
+        top: first ? corner : Radius.zero,
+        bottom: last ? corner : Radius.zero,
+      ),
+      child: Container(color: tint, child: row),
+    );
+  }
+
+  /// Asks before a model is taken away, as the app asks before a
+  /// workspace is closed: Cancel has the keyboard, so Enter keeps the
+  /// model, and so does Esc. It asks because getting a model back can
+  /// mean downloading it again, and because deleting the active one
+  /// leaves none active.
+  Future<void> _delete(AgentModel model) async {
+    final palette = context.palette;
+    final models = _models;
+    final active = models?.activeModel?.fileName == model.fileName;
+    final note = active
+        ? 'It is the active model, so no model will be active afterwards. '
+        : '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete model?'),
+        content: Text(
+          "Delete '${model.displayName}'? $note"
+          'Getting it back may mean downloading it again.',
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: palette.accentPink),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
         ],
       ),
+    );
+    if (confirmed != true || !mounted || models == null) return;
+    await _run(
+      'Removing ${model.displayName}',
+      () => models.uninstall(model),
     );
   }
 
@@ -300,7 +438,10 @@ class _AgentPanelState extends State<AgentPanel> {
             ),
           ),
           const SizedBox(width: 8),
-          TextButton(
+          AgentIconButton(
+            icon: Icons.chat_outlined,
+            tooltip: 'Ask the active model',
+            color: palette.textSecondary,
             onPressed: idle
                 ? () => _runProbe(
                       'ask',
@@ -311,9 +452,11 @@ class _AgentPanelState extends State<AgentPanel> {
                       ),
                     )
                 : null,
-            child: const Text('Ask'),
           ),
-          TextButton(
+          AgentIconButton(
+            icon: Icons.build_outlined,
+            tooltip: 'Run the tool-call probe',
+            color: palette.textSecondary,
             onPressed: idle
                 ? () => _runProbe(
                       'add',
@@ -326,9 +469,11 @@ class _AgentPanelState extends State<AgentPanel> {
                       ),
                     )
                 : null,
-            child: const Text('Tool call'),
           ),
-          TextButton(
+          AgentIconButton(
+            icon: Icons.fact_check_outlined,
+            tooltip: 'Run the copy-check probe',
+            color: palette.textSecondary,
             onPressed: idle
                 ? () => _runProbe(
                       'copy',
@@ -339,7 +484,6 @@ class _AgentPanelState extends State<AgentPanel> {
                       ),
                     )
                 : null,
-            child: const Text('Copy check'),
           ),
         ],
       ),
@@ -392,9 +536,11 @@ class _AgentPanelState extends State<AgentPanel> {
             ),
           ),
           const SizedBox(width: 8),
-          TextButton(
+          AgentIconButton(
+            icon: Icons.file_download_outlined,
+            tooltip: 'Install the model from this file',
+            color: palette.accentBlue,
             onPressed: idle ? _installFromFile : null,
-            child: const Text('Install'),
           ),
         ],
       ),
@@ -421,18 +567,23 @@ class _AgentPanelState extends State<AgentPanel> {
   }
 
   Widget _logActions() {
+    final palette = context.palette;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
-          TextButton(
+          AgentIconButton(
+            icon: Icons.data_object,
+            tooltip: 'Copy the probe reports as JSON',
+            color: palette.textSecondary,
             onPressed: _reports.isEmpty ? null : _copyJson,
-            child: const Text('Copy JSON'),
           ),
-          TextButton(
+          AgentIconButton(
+            icon: Icons.clear_all,
+            tooltip: 'Clear the output',
+            color: palette.textSecondary,
             onPressed: _log.isEmpty ? null : _clear,
-            child: const Text('Clear'),
           ),
         ],
       ),

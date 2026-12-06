@@ -394,6 +394,54 @@ void main() {
     });
   });
 
+  group('AgentBindings.build()', () {
+    test('binds Ctrl/Cmd+Shift+I and Ctrl/Cmd+Shift+A, and nothing else',
+        () {
+      var palettes = 0;
+      var copies = 0;
+      final bindings = AgentBindings.build(
+        togglePalette: () => palettes++,
+        copyLastReply: () => copies++,
+      );
+
+      // `SingleActivator` has no `==`, so the keys are read by shape, as
+      // the other binding tests do.
+      SingleActivator? key(LogicalKeyboardKey trigger) {
+        for (final a in bindings.keys.whereType<SingleActivator>()) {
+          if (a.trigger == trigger) return a;
+        }
+        return null;
+      }
+
+      final palette = key(LogicalKeyboardKey.keyI);
+      final copy = key(LogicalKeyboardKey.keyA);
+      expect(palette, isNotNull,
+          reason: 'Ctrl/Cmd+Shift+I opens the local AI palette');
+      expect(copy, isNotNull,
+          reason: 'Ctrl/Cmd+Shift+A copies the last local AI reply');
+      expect(bindings, hasLength(2));
+      expect(palette!.shift, isTrue);
+      expect(copy!.shift, isTrue);
+
+      bindings[palette]!();
+      bindings[copy]!();
+      expect(palettes, 1);
+      expect(copies, 1);
+    });
+
+    test('leaves Ctrl+Shift+Space to the vi-mode placeholder', () {
+      final bindings = AgentBindings.build(
+        togglePalette: () {},
+        copyLastReply: () {},
+      );
+
+      final space = bindings.keys.whereType<SingleActivator>().where(
+        (a) => a.trigger == LogicalKeyboardKey.space,
+      );
+      expect(space, isEmpty);
+    });
+  });
+
   group('Conflict audit', () {
     test('no bare Ctrl-letter is bound (readline / vim safety)', () {
       // The audit at the top of `app_shortcuts.dart` says: NEVER bind
@@ -431,6 +479,7 @@ void main() {
           toggleMaximizePane: () {},
         ),
         TerminalBindings.build(copySelection: () {}),
+        AgentBindings.build(togglePalette: () {}, copyLastReply: () {}),
       ];
       final readlineKeys = <LogicalKeyboardKey>{
         LogicalKeyboardKey.keyA,
@@ -547,5 +596,17 @@ void main() {
         );
       },
     );
+
+    test('lists the two agent keys in the App scope', () {
+      final agent = allShortcuts
+          .where((s) => s.description.toLowerCase().contains('local ai'))
+          .toList();
+
+      expect(
+        agent.map((s) => (s.activator as SingleActivator).trigger),
+        [LogicalKeyboardKey.keyI, LogicalKeyboardKey.keyA],
+      );
+      expect(agent.map((s) => s.category), everyElement('App'));
+    });
   });
 }

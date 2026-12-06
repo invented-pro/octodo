@@ -2365,6 +2365,10 @@ class TerminalViewState extends State<TerminalView> {
   // `lib/src/shortcuts/app_shortcuts.dart` for the full reasoning.
 
   void copySelectionToClipboardPublic() => _copySelectionToClipboard();
+
+  /// The pane's selection as plain text, or null when nothing is
+  /// selected. The agent's palette offers it as context.
+  String? selectionTextPublic() => _engine.selectionText();
   void pasteFromClipboardPublic() => _pasteFromClipboard();
   // Font zoom (`Ctrl+=` / `Ctrl++` / `Ctrl+-` / `Ctrl+0` and the
   // `Ctrl+Shift+…` variants) is owned by alacritty itself — we

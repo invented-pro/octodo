@@ -310,19 +310,22 @@ class ModelManager extends ChangeNotifier {
           '${model.displayName}: no progress for a while',
         ),
       );
-      final download = _store.download(
-        model,
-        site: site,
-        onProgress: (percent) {
-          stall.progress();
-          _setProgress(model, percent);
-        },
-        cancelToken: token,
-      );
-      // An attempt abandoned below may still end, well or badly; that
-      // must not surface as an error nobody is waiting for.
-      unawaited(download.then((_) {}, onError: (Object _) {}));
       try {
+        // Inside the try: a store that throws before it returns a
+        // future must still disarm the watchdog and let the next site
+        // be tried.
+        final download = _store.download(
+          model,
+          site: site,
+          onProgress: (percent) {
+            stall.progress();
+            _setProgress(model, percent);
+          },
+          cancelToken: token,
+        );
+        // An attempt abandoned below may still end, well or badly; that
+        // must not surface as an error nobody is waiting for.
+        unawaited(download.then((_) {}, onError: (Object _) {}));
         await Future.any([
           download,
           stall.trippedFuture.then(

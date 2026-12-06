@@ -128,6 +128,54 @@ class FakeStore implements AgentModelStore {
   }
 }
 
+/// A store whose `download` throws on the catalog's site before it
+/// returns a future, the way an implementation that is not `async`
+/// would. The manager must still try the next site.
+class _ThrowsSyncStore implements AgentModelStore {
+  _ThrowsSyncStore(this.inner, {this.everywhere = false});
+
+  final FakeStore inner;
+  final bool everywhere;
+
+  /// Every site the manager asked, in order.
+  final asked = <Uri>[];
+
+  @override
+  Future<void> download(
+    AgentModel model, {
+    required Uri site,
+    required void Function(int percent) onProgress,
+    CancelToken? cancelToken,
+  }) {
+    asked.add(site);
+    if (everywhere || site == kModelCatalogSite) {
+      throw StateError('threw before returning');
+    }
+    return inner.download(
+      model,
+      site: site,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+  }
+
+  @override
+  Future<Set<String>> installedFileNames() => inner.installedFileNames();
+
+  @override
+  String? activeFileName() => inner.activeFileName();
+
+  @override
+  Future<void> registerFile(AgentModel model, String path) =>
+      inner.registerFile(model, path);
+
+  @override
+  Future<String> filePath(String fileName) => inner.filePath(fileName);
+
+  @override
+  Future<void> uninstall(String fileName) => inner.uninstall(fileName);
+}
+
 void main() {
   late FakeStore store;
   late ModelManager manager;
@@ -149,9 +197,10 @@ void main() {
     Duration stallGrace = kAgentDownloadStallGrace,
     Future<int> Function(String path)? fileSizeOf,
     Future<String?> Function(String path)? sha256Of,
+    AgentModelStore? storeOverride,
   }) =>
       ModelManager(
-        store: store,
+        store: storeOverride ?? store,
         sites: sites,
         stallTimeout: stallTimeout,
         stallGrace: stallGrace,
@@ -240,6 +289,42 @@ void main() {
       expect(store.downloads, isEmpty);
       expect(store.registrations, ['${e2b.fileName}@${store.enginePath(e2b)}']);
       expect(manager.activeModel, e2b);
+    });
+
+    test('a store that throws before returning a future is tried on the '
+        'next site', () async {
+      final throwing = _ThrowsSyncStore(store);
+      manager = newManager(storeOverride: throwing);
+      await manager.refresh();
+
+      await manager.install(e2b);
+
+      expect(throwing.asked.map((site) => site.host), [
+        'huggingface.co',
+        'hf-mirror.com',
+      ]);
+      expect(statusOf(e2b).state, AgentModelState.active);
+    });
+
+    test('when every site throws before returning, the install says so',
+        () async {
+      manager = newManager(
+        storeOverride: _ThrowsSyncStore(store, everywhere: true),
+      );
+      await manager.refresh();
+
+      await expectLater(
+        manager.install(e2b),
+        throwsA(
+          isA<AgentModelException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('huggingface.co'), contains('threw before returning')),
+          ),
+        ),
+      );
+      expect(statusOf(e2b).state, AgentModelState.missing);
+      expect(statusOf(e2b).busy, isFalse);
     });
 
     test('a failed download leaves the model missing and surfaces', () async {
