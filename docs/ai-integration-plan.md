@@ -48,25 +48,28 @@ only; llama.cpp would replace it, never run next to it.
 
 ### 2.2 Models
 
-Five models are offered in the picker, all on the `.litertlm` engine
+Three models are offered in the picker, all on the `.litertlm` engine
 and all installable without a Hugging Face token.
 
 | Model | Download | Upstream desktop status | Tool calls |
 |---|---|---|---|
 | Gemma 4 E2B (default) | 2.59 GB | verified on macOS, Windows x64, Linux x64 | native tool-call tokens |
 | Gemma 4 E4B | 3.66 GB | GPU documented, CPU never run | native tool-call tokens |
-| Qwen 2.5 1.5B Instruct | 1.60 GB | CPU documented, GPU never run | parsed from reply text |
 | Qwen3 0.6B | 345 MB | CPU documented, GPU never run | parsed from reply text |
-| Phi-4 Mini Instruct | 3.91 GB | GPU documented, CPU never run | parsed from reply text |
 
 On Linux arm64 only Gemma 4 E2B has any record (documented, GPU and
-CPU); the other four have never been run there.
+CPU); the other two have never been run there.
 
 E2B is the default because it is the only model with recorded runs on
 all three desktop platforms and the only one verified on CPU.
 
 Left out of v1:
 
+- **Phi-4 Mini Instruct** (3.91 GB) and **Qwen 2.5 1.5B Instruct**
+  (1.60 GB): in the plan until 2026-12-06, and obsolete since. The
+  Phase 0 run on Windows had also shown Phi-4 Mini altering figures in
+  every copy check, and Qwen 2.5 1.5B opening with a context of 1024
+  tokens (`docs/ai-feasibility.md`, section 5).
 - **DeepSeek R1 Distill Qwen 1.5B** (1.83 GB): function calling, but
   never run on any desktop platform upstream.
 - **Gemma 3n E4B** (4.92 GB): gated, so it needs a token and license
@@ -76,7 +79,7 @@ Left out of v1:
 - Everything else in the registry: no function calling.
 
 The picker list is generated from the framework's catalog and
-filtered to these five.
+filtered to these three.
 
 ### 2.3 Package versions
 
@@ -210,8 +213,8 @@ Windows first, then a macOS build and a Linux build.
    new native code, and all new plugin code builds.
 2. E2B downloads, loads and streams an answer, and is still installed
    after a restart.
-3. A tool call succeeds on each of the five models, using a throwaway
-   in-memory tool that never touches the terminal.
+3. A tool call succeeds on each of the picker's models, using a
+   throwaway in-memory tool that never touches the terminal.
 4. On a machine without GPU acceleration the engine falls back to CPU.
    The fallback is automatic.
 5. The focused pane's screen text goes into a prompt and comes back as
@@ -267,7 +270,7 @@ own conversation and its own open or closed state.
   - `Tab` attaches the selection or the last N lines of the focused
     pane as context.
   - Keys go to the input, never to the shell.
-  - On first use with no model, it shows the five models with size and
+  - On first use with no model, it shows the models with size and
     status, then download progress.
 - **Reply area:** above the palette, in the terminal's font, upright and
   in the dock's green. It is selectable: letting go of a selection

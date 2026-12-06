@@ -5,6 +5,10 @@ the plan's exit criterion asks for are still to do. The plan is
 `docs/ai-integration-plan.md`; its section 3.5 says what had to be
 measured, and this is the record of it.
 
+Phi-4 Mini and Qwen 2.5 1.5B were in the picker for this run and have
+been taken out of it since, as obsolete (plan, section 2.2). Their rows
+stay in the tables: they are the record of what was measured.
+
 ## 1. Summary
 
 All five models of the plan load on Windows and call a tool. The
@@ -280,11 +284,11 @@ the others did not.
 3. **Gemma 4 E4B** is E2B's equal in these checks and cleaner in its
    labels. Its tool call takes 0.4 s longer on the GPU and twice as
    long on the CPU.
-4. **Two models are unsafe with figures.** Phi-4 Mini altered numbers
-   in every copy check; Qwen 2.5 1.5B did on the CPU and opens with a
-   context of 1024. A command with a wrong number in it runs wrong. The
-   plan's risk table lists weak commands from small models; altered
-   figures are one way that would show.
+4. **Two models were unsafe with figures.** Phi-4 Mini altered numbers
+   in every copy check; Qwen 2.5 1.5B did so on the CPU and opened with
+   a context of 1024. A command with a wrong number in it runs wrong.
+   The plan's risk table lists weak commands from small models; altered
+   figures are one way that would show. Both are out of the picker now.
 5. **Float32 on the GPU gains nothing.** It was slower for every model.
 6. **The package grows about eight times on disk,** from 36 MB to about
    290 MB, for a feature that is off by default. Whether to accept

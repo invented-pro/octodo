@@ -1,7 +1,7 @@
 // The agent's model manager (docs/ai-integration-plan.md, section 3.4).
 //
 // A thin, UI-free layer over flutter_edge_ai's model store: it resolves
-// the picker's five entries against what is installed, downloads a
+// the picker's entries against what is installed, downloads a
 // missing one and checks it, runs one install at a time and reports
 // progress. The framework calls sit behind [AgentModelStore], so the
 // logic is tested against a fake (`test/agent_model_manager_test.dart`)
@@ -197,7 +197,8 @@ class ModelManager extends ChangeNotifier {
   String? _activeFileName;
 
   /// Whether the store has been read at least once. Until then nothing
-  /// is known, and [statuses] is empty rather than "missing" for all five.
+  /// is known, and [statuses] is empty rather than "missing" for every
+  /// model.
   bool _read = false;
 
   /// The site each model was last downloaded from, in this session.

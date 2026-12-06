@@ -4,17 +4,15 @@ import 'package:octodo/src/agent/agent_models.dart';
 
 /// The picker is only as good as its source: every entry must still be
 /// a variant of the engine's catalog. A flutter_edge_ai_litertlm upgrade
-/// that drops or renames one of the five fails here, not at a user's
+/// that drops or renames one of the three fails here, not at a user's
 /// first download (docs/ai-integration-plan.md, section 2.2).
 void main() {
   group('AgentModel', () {
-    test('offers the five models of the plan, E2B first and default', () {
+    test('offers the three models of the plan, E2B first and default', () {
       expect(AgentModel.all.map((m) => m.id), [
         'gemma-4-e2b-it',
         'gemma-4-e4b-it',
-        'qwen2.5-1.5b-instruct',
         'qwen3-0.6b',
-        'phi-4-mini-instruct',
       ]);
       expect(AgentModel.defaultModel.id, 'gemma-4-e2b-it');
       expect(
@@ -49,24 +47,11 @@ void main() {
       expect(e4b.file.sizeBytes, 3659530240);
       expect(e4b.toolCalls, AgentToolCallMode.native);
 
-      final qwen25 = AgentModel.byId('qwen2.5-1.5b-instruct')!;
-      expect(qwen25.fileName,
-          'Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm');
-      expect(qwen25.file.sizeBytes, 1597922856);
-      expect(qwen25.toolCalls, AgentToolCallMode.prompt);
-
       final qwen3 = AgentModel.byId('qwen3-0.6b')!;
       expect(qwen3.displayName, 'Qwen3 0.6B');
       expect(qwen3.fileName, 'Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm');
       expect(qwen3.file.sizeBytes, 344671744);
       expect(qwen3.toolCalls, AgentToolCallMode.prompt);
-
-      final phi = AgentModel.byId('phi-4-mini-instruct')!;
-      expect(phi.displayName, 'Phi-4 Mini Instruct');
-      expect(phi.fileName,
-          'Phi-4-mini-instruct_multi-prefill-seq_q8_ekv4096.litertlm');
-      expect(phi.file.sizeBytes, 3910090752);
-      expect(phi.toolCalls, AgentToolCallMode.prompt);
     });
 
     test('every entry downloads without a Hugging Face token', () {
@@ -93,7 +78,7 @@ void main() {
       );
     });
 
-    test('the five install under five different file names', () {
+    test('the models install under different file names', () {
       final names = AgentModel.all.map((m) => m.fileName).toSet();
       expect(names, hasLength(AgentModel.all.length));
     });

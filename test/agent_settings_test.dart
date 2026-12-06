@@ -242,7 +242,8 @@ void main() {
 
       // A model that is not installed is installed from its row's end.
       // Its row cannot be chosen: installing makes it the active model.
-      expect(find.byIcon(Icons.download_outlined), findsNWidgets(3));
+      // Here that is the one model the fixture leaves out.
+      expect(find.byIcon(Icons.download_outlined), findsNWidgets(1));
       final missing = models.statuses.firstWhere(
         (s) => s.state == AgentModelState.missing,
       );
