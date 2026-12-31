@@ -234,8 +234,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "2026.11.10"
-      resolved-ref: "322a2aee9f342d43187739eebf5d074a4ab4374e"
+      ref: "2026.12.31"
+      resolved-ref: "7f7f697bd8683b5ce343cbbf885c571e18db497f"
       url: "https://github.com/invented-pro/flutter_alacritty"
     source: git
     version: "2.1.1"

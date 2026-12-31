@@ -1,0 +1,1150 @@
+diff --git a/lib/flutter_alacritty.dart b/lib/flutter_alacritty.dart
+index 3e7cc16..e3e7073 100644
+--- a/lib/flutter_alacritty.dart
++++ b/lib/flutter_alacritty.dart
+@@ -14,6 +14,7 @@ export 'engine/terminal_engine.dart';
+ // byte payloads without an engine (e.g. octodo's page-key regression tests).
+ // Only the encoder is exposed — `term_mode.dart` helpers stay internal.
+ export 'input/key_input.dart' show encodeKey;
++export 'input/win32_input.dart' show Win32Key, encodeWin32InputKey;
+ export 'pty/pty_backend.dart';
+ export 'pty/flutter_pty_backend.dart';
+ export 'theme/terminal_theme.dart';
+diff --git a/lib/input/ime_session.dart b/lib/input/ime_session.dart
+index 9585040..9182a2a 100644
+--- a/lib/input/ime_session.dart
++++ b/lib/input/ime_session.dart
+@@ -45,14 +45,27 @@ class ImeSession implements TextInputClient {
+     required this.onCommit,
+     required this.onPreeditChanged,
+     required this.onBackspace,
++    this.onDeferredEnter,
+   });
+ 
+   final void Function(String text) onCommit;
+   final void Function(String? preedit) onPreeditChanged;
+   final void Function() onBackspace;
+ 
++  /// Fired for an Enter that [requestDeferredEnter] queued while the platform
++  /// IM owned a composition, once that composition has committed.
++  ///
++  /// Optional so existing consumers keep compiling; `TerminalViewState` wires
++  /// it to a plain CR write.
++  final void Function()? onDeferredEnter;
++
+   TextInputConnection? _conn;
+   bool _composing = false;
++
++  /// Enter pressed during an active composition, waiting for the commit that
++  /// ends it. See [requestDeferredEnter].
++  bool _deferredEnter = false;
++
+   TextEditingValue _editing = kImeDeleteDetectionBaseline;
+ 
+   /// Offset into the platform-side field text up to which everything has
+@@ -64,9 +77,29 @@ class ImeSession implements TextInputClient {
+   /// True while the platform IM has an active composing range (preedit).
+   bool get isComposing => _composing;
+ 
++  /// Queue an Enter to be delivered once the active composition commits.
++  ///
++  /// While the platform IM owns a composition every key belongs to it
++  /// (alacritty parity), but Enter is special: it *ends* the composition and
++  /// the program on the other side of the PTY still has to receive it —
++  /// otherwise a prompt typed with an IME active can never be submitted.
++  ///
++  /// The caller must not write CR synchronously: the IM commits its preedit
++  /// *after* the key event, so a CR written now would reach the program
++  /// before the text it submits. [updateEditingValue] flushes the queue on the
++  /// composing → committed transition instead, and drops it when the commit
++  /// already carried a line break (that CR *is* the Enter) or when the
++  /// session detaches first.
++  ///
++  /// Ignored when no composition is active — the caller owns the key then.
++  void requestDeferredEnter() {
++    if (_composing) _deferredEnter = true;
++  }
++
+   /// Open a platform TextInput session. Idempotent.
+   void attach() {
+     if (isAttached) return;
++    _deferredEnter = false;
+     // Provide the viewId so the platform text input plugin can associate
+     // the client with the correct FlutterView. Without this, TextInput.setClient
+     // fails with "view ID is null" on Windows. (Same fix as AppFlowy #1126.)
+@@ -93,6 +126,9 @@ class ImeSession implements TextInputClient {
+   /// [notify] — when false, skip [onPreeditChanged] (e.g. widget [dispose]).
+   void detach({bool notify = true}) {
+     _composing = false;
++    // A queued Enter belongs to a composition that is never going to commit
++    // now — dropping it beats delivering a stray CR after focus moved away.
++    _deferredEnter = false;
+     if (notify) onPreeditChanged(null);
+     _conn?.close();
+     _conn = null;
+@@ -152,34 +188,60 @@ class ImeSession implements TextInputClient {
+       onPreeditChanged(composing.textInside(text));
+       return;
+     }
++    final wasComposing = _composing;
+     _composing = false;
+     onPreeditChanged(null);
+ 
++    // Whether the text committed below carried a line break: that CR *is*
++    // the Enter, so a queued [requestDeferredEnter] must not double it.
++    var commitCarriedNewline = false;
++
+     final sentinel = kImeDeleteDetectionBaseline.text;
+     if (text.startsWith(sentinel)) {
+       if (text.length > _consumed) {
+-        onCommit(text.substring(_consumed));
++        commitCarriedNewline = _commit(text.substring(_consumed));
+         _consumed = text.length;
+       } else if (text.length < _consumed) {
+         // The platform deleted committed text (backspace / word delete).
+         onBackspace();
+         _consumed = text.length;
+       }
+-      return;
+-    }
+-    if (sentinel.startsWith(text)) {
++    } else if (sentinel.startsWith(text)) {
+       // The deletion bit into the sentinel itself ('  ' → ' ' → ''):
+       // report the backspace and restore the two spaces so the next
+       // delete remains observable. IMEs stop issuing delete commands on
+       // an empty field.
+       if (text.isNotEmpty && text.length < _consumed) onBackspace();
+       _resetEditing(notify: false);
+-      return;
++    } else {
++      // The field was replaced wholesale — some IMEs commit lone CJK by
++      // replacing everything instead of inserting at the cursor.
++      commitCarriedNewline = _commit(text);
++      _resetEditing(notify: false);
+     }
+-    // The field was replaced wholesale — some IMEs commit lone CJK by
+-    // replacing everything instead of inserting at the cursor.
+-    if (text.isNotEmpty) onCommit(text);
+-    _resetEditing(notify: false);
++
++    // An Enter pressed while the platform IM owned a composition is queued
++    // (see [requestDeferredEnter]) and delivered here — on the composing →
++    // committed transition — so it lands *after* the text it submits.
++    if (wasComposing && _deferredEnter) {
++      _deferredEnter = false;
++      if (!commitCarriedNewline) onDeferredEnter?.call();
++    }
++  }
++
++  /// Commit [text] to the PTY, collapsing every line break to a single CR.
++  ///
++  /// A terminal's Enter is CR (0x0d). An IME — or the platform text input
++  /// handing back an editing value that grew by a newline — can deliver
++  /// `\n` / `\r\n` in a commit; written as-is that reaches the program as
++  /// Ctrl+J, which most REPLs and TUIs read as "insert a newline" instead of
++  /// "submit" (amafloat's chat input is one: Enter sends, Ctrl+J adds a
++  /// line). Returns whether the committed text carried a line break.
++  bool _commit(String text) {
++    if (text.isEmpty) return false;
++    final normalized = text.replaceAll('\r\n', '\r').replaceAll('\n', '\r');
++    onCommit(normalized);
++    return normalized.contains('\r');
+   }
+ 
+   @override
+diff --git a/lib/input/kitty_keyboard.dart b/lib/input/kitty_keyboard.dart
+index c53f381..2ce0bb2 100644
+--- a/lib/input/kitty_keyboard.dart
++++ b/lib/input/kitty_keyboard.dart
+@@ -49,6 +49,19 @@ class KittyKeyboardProtocol {
+   /// Currently-enabled flag bits, as last pushed by the program.
+   int get flags => _flags;
+ 
++  /// Whether the program has enabled DEC private mode 9001 ("win32-input-
++  /// mode"), asking the terminal to describe keys as ConPTY win32-input
++  /// sequences (`CSI Vk;Sc;Uc;Kd;Cs;Rc_`, see `input/win32_input.dart`)
++  /// instead of legacy bytes. Tracked here because this object is the
++  /// per-engine scanner of PTY output for *input-encoding* modes, exactly
++  /// like the kitty flag pushes; the bytes themselves are never consumed.
++  ///
++  /// Set by `CSI ? 9001 h`, cleared by `CSI ? 9001 l`. PSReadLine turns it on
++  /// in every PowerShell session, so for a PowerShell pane this is on from
++  /// the first prompt — which is what Windows Terminal does too, and what
++  /// ConPTY-native TUIs (amafloat) rely on to see Enter as a key.
++  bool win32InputMode = false;
++
+   /// `true` when the program has asked us to disambiguate escape codes
+   /// (Kitty protocol flag 1). When set, [encodeKey] returns CSI u
+   /// sequences for modified Enter/Tab/etc.
+@@ -156,6 +169,14 @@ class KittyKeyboardProtocol {
+           // Truncated — wait for the next chunk to know if it's kitty.
+           break;
+         }
++        // Win32-input-mode tracking (non-consuming): `CSI ? 9001 h` sets the
++        // mode, `CSI ? 9001 l` clears it. The bytes still pass through.
++        final m9001 = _matchDec9001(combined, i + 3);
++        if (m9001 == 0) {
++          break; // truncated — buffer from here, wait for the next chunk
++        }
++        if (m9001 == 1) win32InputMode = true;
++        if (m9001 == 2) win32InputMode = false;
+         if (combined[i + 3] != 0x75 /* 'u' */) {
+           pass.add(0x1b);
+           pass.add(0x5b);
+@@ -222,6 +243,26 @@ class KittyKeyboardProtocol {
+     );
+   }
+ 
++  /// Match the bytes `9001` followed by `h` or `l` at [start] — the
++  /// win32-input-mode DECSET/DECRST (`CSI ? 9001 h` / `CSI ? 9001 l`).
++  ///
++  /// Returns 1 for `h` (set), 2 for `l` (reset), 0 when the bytes so far are
++  /// a prefix of the pattern but the chunk ends (wait for more), -1 when it
++  /// is some other sequence (`CSI ? 25 h`, `CSI ? 9001 $ p`, `CSI ? u` …).
++  static int _matchDec9001(List<int> b, int start) {
++    const digits = <int>[0x39, 0x30, 0x30, 0x31]; // '9' '0' '0' '1'
++    for (var k = 0; k < digits.length; k++) {
++      if (start + k >= b.length) return 0;
++      if (b[start + k] != digits[k]) return -1;
++    }
++    if (start + digits.length >= b.length) return 0;
++    return switch (b[start + digits.length]) {
++      0x68 => 1, // 'h'
++      0x6C => 2, // 'l'
++      _ => -1,
++    };
++  }
++
+   /// Try to parse a kitty CSI sequence starting at [start].
+   ///
+   /// Returns one of:
+diff --git a/lib/input/win32_input.dart b/lib/input/win32_input.dart
+new file mode 100644
+index 0000000..5d1c272
+--- /dev/null
++++ b/lib/input/win32_input.dart
+@@ -0,0 +1,286 @@
++import 'dart:typed_data';
++
++import 'package:flutter/services.dart'
++    show LogicalKeyboardKey, PhysicalKeyboardKey;
++
++/// Win32-input-mode key encoding (ConPTY `CSI Vk;Sc;Uc;Kd;Cs;Rc_`).
++///
++/// When a program enables DEC private mode 9001 (`CSI ? 9001 h`), it asks the
++/// terminal to stop sending legacy VT bytes and instead describe every key as
++/// a Windows `KEY_EVENT_RECORD`:
++///
++/// ```text
++/// CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _
++///   Vk  virtual-key code        Sc  scan code
++///   Uc  UTF-16 character        Kd  1 = key down, 0 = key up
++///   Cs  control-key state       Rc  repeat count
++/// ```
++///
++/// ConPTY turns these back into `INPUT_RECORD`s for the program. PSReadLine
++/// enables the mode in every PowerShell session, so Windows Terminal is in
++/// win32-input-mode for the whole lifetime of a PowerShell tab, and programs
++/// launched from it depend on that: amafloat's chat UI only recognises Enter
++/// as a *key* when it arrives in this form and inserts a bare CR as a newline
++/// character instead of sending. A terminal that ignores `?9001 h` therefore
++/// breaks such programs while Windows Terminal works.
++///
++/// Reference: microsoft/terminal#4990 ("win32-input-mode").
++
++/// A Windows key identity: virtual-key code, scan code (set 1) and whether
++/// the key is "extended" (`KEY_EVENT_RECORD.bEnhanced` / `ENHANCED_KEY`).
++class Win32Key {
++  const Win32Key(this.vk, this.scan, {this.extended = false});
++
++  final int vk;
++  final int scan;
++  final bool extended;
++}
++
++/// `dwControlKeyState` bits (WinUser.h).
++const int kWin32RightAltPressed = 0x0001;
++const int kWin32LeftAltPressed = 0x0002;
++const int kWin32RightCtrlPressed = 0x0004;
++const int kWin32LeftCtrlPressed = 0x0008;
++const int kWin32ShiftPressed = 0x0010;
++const int kWin32NumlockOn = 0x0020;
++const int kWin32ScrolllockOn = 0x0040;
++const int kWin32CapslockOn = 0x0080;
++const int kWin32EnhancedKey = 0x0100;
++
++/// USB HID usage page 0x07 (keyboard/page 0x07) usage IDs — what Flutter
++/// reports as [PhysicalKeyboardKey.usbUsage] — mapped to their Windows key
++/// identity on a US layout. Letters and digits are positional (HID `a` is the
++/// key left of `s` regardless of what the layout prints on it), which is also
++/// how Windows derives `wVirtualKeyCode` for them.
++final Map<int, Win32Key> kHidToWin32Key = <int, Win32Key>{
++  // Letters a..z: VK is alphabetical (0x41..0x5A), but the scan code is the
++  // key's QWERTY position (q=0x10 … p=0x19, a=0x1E … l=0x26, z=0x2C … m=0x32),
++  // so it cannot be derived from the HID index. HID usage 0x04 =  … 0x1D = z.
++  0x04: Win32Key(0x41, 0x1E), // a
++  0x05: Win32Key(0x42, 0x30), // b
++  0x06: Win32Key(0x43, 0x2E), // c
++  0x07: Win32Key(0x44, 0x20), // d
++  0x08: Win32Key(0x45, 0x12), // e
++  0x09: Win32Key(0x46, 0x21), // f
++  0x0A: Win32Key(0x47, 0x22), // g
++  0x0B: Win32Key(0x48, 0x23), // h
++  0x0C: Win32Key(0x49, 0x17), // i
++  0x0D: Win32Key(0x4A, 0x24), // j
++  0x0E: Win32Key(0x4B, 0x25), // k
++  0x0F: Win32Key(0x4C, 0x26), // l
++  0x10: Win32Key(0x4D, 0x32), // m
++  0x11: Win32Key(0x4E, 0x31), // n
++  0x12: Win32Key(0x4F, 0x18), // o
++  0x13: Win32Key(0x50, 0x19), // p
++  0x14: Win32Key(0x51, 0x10), // q
++  0x15: Win32Key(0x52, 0x13), // r
++  0x16: Win32Key(0x53, 0x1F), // s
++  0x17: Win32Key(0x54, 0x14), // t
++  0x18: Win32Key(0x55, 0x16), // u
++  0x19: Win32Key(0x56, 0x2F), // v
++  0x1A: Win32Key(0x57, 0x11), // w
++  0x1B: Win32Key(0x58, 0x2D), // x
++  0x1C: Win32Key(0x59, 0x15), // y
++  0x1D: Win32Key(0x5A, 0x2C), // z
++  // Digits 1..9: HID 0x1E..0x26 → VK 0x31..0x39, scan 0x02..0x0A.
++  for (var i = 0; i < 9; i++) 0x1E + i: Win32Key(0x31 + i, 0x02 + i),
++  0x27: Win32Key(0x30, 0x0B), // 0
++  0x28: Win32Key(0x0D, 0x1C), // Enter
++  0x29: Win32Key(0x1B, 0x01), // Escape
++  0x2A: Win32Key(0x08, 0x0E), // Backspace
++  0x2B: Win32Key(0x09, 0x0F), // Tab
++  0x2C: Win32Key(0x20, 0x39), // Space
++  0x2D: Win32Key(0xBD, 0x0C), // -
++  0x2E: Win32Key(0xBB, 0x0D), // =
++  0x2F: Win32Key(0xDB, 0x1A), // [
++  0x30: Win32Key(0xDD, 0x1B), // ]
++  0x31: Win32Key(0xDC, 0x2B), // \
++  0x33: Win32Key(0xBA, 0x27), // ;
++  0x34: Win32Key(0xDE, 0x28), // '
++  0x35: Win32Key(0xC0, 0x29), // `
++  0x36: Win32Key(0xBC, 0x33), // ,
++  0x37: Win32Key(0xBE, 0x34), // .
++  0x38: Win32Key(0xBF, 0x35), // /
++  0x39: Win32Key(0x14, 0x3A), // Caps Lock
++  // F1..F10: scan 0x3B..0x44; F11/F12 live elsewhere in set 1.
++  for (var i = 0; i < 10; i++) 0x3A + i: Win32Key(0x70 + i, 0x3B + i),
++  0x44: Win32Key(0x7B, 0x57), // F11
++  0x45: Win32Key(0x7C, 0x58), // F12
++  0x46: Win32Key(0x2C, 0xB7, extended: true), // Print Screen
++  0x47: Win32Key(0x91, 0x46), // Scroll Lock
++  0x48: Win32Key(0x13, 0xC5, extended: true), // Pause
++  0x49: Win32Key(0x2D, 0xD2, extended: true), // Insert
++  0x4A: Win32Key(0x24, 0xC7, extended: true), // Home
++  0x4B: Win32Key(0x21, 0xC9, extended: true), // Page Up
++  0x4C: Win32Key(0x2E, 0xD3, extended: true), // Delete
++  0x4D: Win32Key(0x23, 0xCF, extended: true), // End
++  0x4E: Win32Key(0x22, 0xD1, extended: true), // Page Down
++  0x4F: Win32Key(0x27, 0xCD, extended: true), // →
++  0x50: Win32Key(0x25, 0xCB, extended: true), // ←
++  0x51: Win32Key(0x28, 0xD0, extended: true), // ↓
++  0x52: Win32Key(0x26, 0xC8, extended: true), // ↑
++  0x53: Win32Key(0x90, 0x45), // Num Lock
++  0x54: Win32Key(0x6F, 0xB5, extended: true), // keypad /
++  0x55: Win32Key(0x6A, 0x37), // keypad *
++  0x56: Win32Key(0x6D, 0x4A), // keypad -
++  0x57: Win32Key(0x6B, 0x4E), // keypad +
++  0x58: Win32Key(0x0D, 0x1C, extended: true), // keypad Enter
++  0x59: Win32Key(0x31, 0x47), // keypad 1
++  0x5A: Win32Key(0x32, 0x48), // keypad 2
++  0x5B: Win32Key(0x33, 0x49), // keypad 3
++  0x5C: Win32Key(0x34, 0x4B), // keypad 4
++  0x5D: Win32Key(0x35, 0x4C), // keypad 5
++  0x5E: Win32Key(0x36, 0x4D), // keypad 6
++  0x5F: Win32Key(0x37, 0x4F), // keypad 7
++  0x60: Win32Key(0x38, 0x50), // keypad 8
++  0x61: Win32Key(0x39, 0x51), // keypad 9
++  0x62: Win32Key(0x30, 0x52), // keypad 0
++  0x63: Win32Key(0x6E, 0x53), // keypad .
++  0x65: Win32Key(0x5D, 0x5D, extended: true), // Application (menu) key
++  0xE0: Win32Key(0xA2, 0x1D), // left Ctrl
++  0xE1: Win32Key(0xA0, 0x2A), // left Shift
++  0xE2: Win32Key(0xA4, 0x38), // left Alt
++  0xE3: Win32Key(0x5B, 0x5B, extended: true), // left Win
++  0xE4: Win32Key(0xA3, 0x1D, extended: true), // right Ctrl
++  0xE5: Win32Key(0xA1, 0x36), // right Shift
++  0xE6: Win32Key(0xA5, 0x38, extended: true), // right Alt
++  0xE7: Win32Key(0x5C, 0x5C, extended: true), // right Win
++};
++
++/// Resolve the Windows identity of a key. Prefers the physical (HID) key,
++/// which is layout-independent; falls back to the logical key for synthetic
++/// events that carry no physical key (letters, digits and the common named
++/// keys).
++Win32Key? win32KeyFor(
++  LogicalKeyboardKey logicalKey,
++  PhysicalKeyboardKey? physicalKey,
++) {
++  if (physicalKey != null) {
++    final k = kHidToWin32Key[physicalKey.usbHidUsage];
++    if (k != null) return k;
++  }
++  final named = <LogicalKeyboardKey, Win32Key>{
++    LogicalKeyboardKey.enter: Win32Key(0x0D, 0x1C),
++    LogicalKeyboardKey.numpadEnter: Win32Key(0x0D, 0x1C, extended: true),
++    LogicalKeyboardKey.escape: Win32Key(0x1B, 0x01),
++    LogicalKeyboardKey.backspace: Win32Key(0x08, 0x0E),
++    LogicalKeyboardKey.tab: Win32Key(0x09, 0x0F),
++    LogicalKeyboardKey.space: Win32Key(0x20, 0x39),
++    LogicalKeyboardKey.arrowUp: Win32Key(0x26, 0xC8, extended: true),
++    LogicalKeyboardKey.arrowDown: Win32Key(0x28, 0xD0, extended: true),
++    LogicalKeyboardKey.arrowLeft: Win32Key(0x25, 0xCB, extended: true),
++    LogicalKeyboardKey.arrowRight: Win32Key(0x27, 0xCD, extended: true),
++    LogicalKeyboardKey.home: Win32Key(0x24, 0xC7, extended: true),
++    LogicalKeyboardKey.end: Win32Key(0x23, 0xCF, extended: true),
++    LogicalKeyboardKey.pageUp: Win32Key(0x21, 0xC9, extended: true),
++    LogicalKeyboardKey.pageDown: Win32Key(0x22, 0xD1, extended: true),
++    LogicalKeyboardKey.insert: Win32Key(0x2D, 0xD2, extended: true),
++    LogicalKeyboardKey.delete: Win32Key(0x2E, 0xD3, extended: true),
++    LogicalKeyboardKey.shiftLeft: Win32Key(0xA0, 0x2A),
++    LogicalKeyboardKey.shiftRight: Win32Key(0xA1, 0x36),
++    LogicalKeyboardKey.controlLeft: Win32Key(0xA2, 0x1D),
++    LogicalKeyboardKey.controlRight: Win32Key(0xA3, 0x1D, extended: true),
++    LogicalKeyboardKey.altLeft: Win32Key(0xA4, 0x38),
++    LogicalKeyboardKey.altRight: Win32Key(0xA5, 0x38, extended: true),
++    LogicalKeyboardKey.metaLeft: Win32Key(0x5B, 0x5B, extended: true),
++    LogicalKeyboardKey.metaRight: Win32Key(0x5C, 0x5C, extended: true),
++  };
++  final n = named[logicalKey];
++  if (n != null) return n;
++  // Flutter's logical key ids for ASCII are the (lower-case) character code.
++  final id = logicalKey.keyId;
++  if (id >= 0x61 && id <= 0x7A) {
++    const scans = <int>[
++      0x1E,
++      0x30,
++      0x2E,
++      0x20,
++      0x12,
++      0x21,
++      0x22,
++      0x23,
++      0x17,
++      0x24,
++      0x25,
++      0x26,
++      0x32,
++      0x31,
++      0x18,
++      0x19,
++      0x10,
++      0x13,
++      0x1F,
++      0x14,
++      0x16,
++      0x2F,
++      0x11,
++      0x2D,
++      0x15,
++      0x2C,
++    ];
++    return Win32Key(0x41 + (id - 0x61), scans[id - 0x61]);
++  }
++  if (id >= 0x31 && id <= 0x39) {
++    return Win32Key(0x30 + (id - 0x30), 0x02 + (id - 0x31));
++  }
++  if (id == 0x30) return const Win32Key(0x30, 0x0B);
++  return null;
++}
++
++/// The `Uc` field: the UTF-16 character the key produces, the control code
++/// for Ctrl chords, or 0 when the key produces no character.
++///
++/// Flutter reports `character` for key-down events only (and null for
++/// non-printables, including Ctrl chords — the Windows embedder filters the
++/// control characters WM_CHAR carries), so Ctrl+letter is derived here the
++/// same way [encodeKey] does.
++int win32CharFor(LogicalKeyboardKey logicalKey, String? character, bool ctrl) {
++  if (character != null && character.isNotEmpty) {
++    return character.codeUnits.first;
++  }
++  // Named keys whose character Windows always reports in UnicodeChar, even
++  // though Flutter leaves KeyEvent.character null for them.
++  if (logicalKey == LogicalKeyboardKey.enter ||
++      logicalKey == LogicalKeyboardKey.numpadEnter) {
++    return 0x0D;
++  }
++  if (logicalKey == LogicalKeyboardKey.tab) return 0x09;
++  if (logicalKey == LogicalKeyboardKey.backspace) return 0x08;
++  if (logicalKey == LogicalKeyboardKey.escape) return 0x1B;
++  if (logicalKey == LogicalKeyboardKey.space) return ctrl ? 0x00 : 0x20;
++  if (!ctrl) return 0;
++  final id = logicalKey.keyId;
++  if (id >= 0x61 && id <= 0x7A) return id - 0x60; // Ctrl+a..z → 0x01..0x1A
++  if (logicalKey == LogicalKeyboardKey.bracketLeft) return 0x1B;
++  if (logicalKey == LogicalKeyboardKey.backslash) return 0x1C;
++  if (logicalKey == LogicalKeyboardKey.bracketRight) return 0x1D;
++  return 0;
++}
++
++/// Encode one key event as a win32-input-mode sequence; null when the key has
++/// no Windows identity (the caller should fall back to legacy encoding).
++///
++/// [controlKeyState] carries the `dwControlKeyState` modifier bits (see the
++/// `kWin32*` constants); the `ENHANCED_KEY` bit is added here for extended
++/// keys.
++Uint8List? encodeWin32InputKey({
++  required LogicalKeyboardKey logicalKey,
++  PhysicalKeyboardKey? physicalKey,
++  String? character,
++  required bool keyDown,
++  required int controlKeyState,
++  int repeatCount = 1,
++  bool ctrl = false,
++}) {
++  final key = win32KeyFor(logicalKey, physicalKey);
++  if (key == null) return null;
++  var cs = controlKeyState;
++  if (key.extended) {
++    cs |= kWin32EnhancedKey;
++  }
++  final uc = win32CharFor(logicalKey, character, ctrl);
++  return Uint8List.fromList(
++    '\x1b[${key.vk};${key.scan};$uc;${keyDown ? 1 : 0};$cs;${repeatCount}_'
++        .codeUnits,
++  );
++}
+diff --git a/lib/ui/terminal_view.dart b/lib/ui/terminal_view.dart
+index d983d99..f3154cf 100644
+--- a/lib/ui/terminal_view.dart
++++ b/lib/ui/terminal_view.dart
+@@ -12,7 +12,9 @@ import 'package:flutter/services.dart'
+         KeyDownEvent,
+         KeyEvent,
+         KeyRepeatEvent,
++        KeyUpEvent,
+         LogicalKeyboardKey,
++        PhysicalKeyboardKey,
+         SystemSound,
+         SystemSoundType;
+ 
+@@ -25,6 +27,7 @@ import '../input/kitty_keyboard.dart';
+ import '../input/mouse_input.dart';
+ import '../input/paste.dart';
+ import '../input/term_mode.dart';
++import '../input/win32_input.dart';
+ import '../render/cell_flags.dart';
+ import '../render/cell_metrics.dart';
+ import '../render/glyph_cache.dart';
+@@ -215,6 +218,7 @@ class TerminalViewState extends State<TerminalView>
+     onCommit: _writeCommittedText,
+     onPreeditChanged: _onPreeditChanged,
+     onBackspace: _onImeBackspace,
++    onDeferredEnter: _onImeDeferredEnter,
+   );
+   // Kitty keyboard-protocol state — owned by the engine so multiple views
+   // (e.g. split panes that share an engine) all observe the same flag set.
+@@ -418,7 +422,12 @@ class TerminalViewState extends State<TerminalView>
+   /// reaching any ancestor `Shortcuts` widget, so we have to perform the
+   /// activator match ourselves here and bail before the encodeKey hop.
+   KeyEventResult _onKeyFallback(FocusNode node, KeyEvent event) {
+-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
++    // Win32-input-mode also reports key *releases* (`Kd=0`), like Windows
++    // Terminal — see [_encodeWin32Key].
++    final win32 = _kitty.win32InputMode;
++    if (event is! KeyDownEvent &&
++        event is! KeyRepeatEvent &&
++        !(win32 && event is KeyUpEvent)) {
+       return KeyEventResult.ignored;
+     }
+     if (widget.readOnly) return KeyEventResult.ignored;
+@@ -432,22 +441,60 @@ class TerminalViewState extends State<TerminalView>
+     // Shortcuts widgets (e.g. a screen-level Ctrl+Shift+F override would
+     // otherwise double-fire).
+     final shortcuts = widget.shortcuts ?? defaultTerminalShortcuts;
+-    for (final entry in shortcuts.entries) {
+-      if (entry.key.accepts(event, hw)) {
+-        final ctx = node.context;
+-        if (ctx == null) return KeyEventResult.ignored;
+-        final action = Actions.maybeFind<Intent>(ctx, intent: entry.value);
+-        if (action == null) return KeyEventResult.ignored;
+-        Actions.of(ctx).invokeActionIfEnabled(action, entry.value, ctx);
+-        return KeyEventResult.handled;
++    if (event is! KeyUpEvent) {
++      for (final entry in shortcuts.entries) {
++        if (entry.key.accepts(event, hw)) {
++          final ctx = node.context;
++          if (ctx == null) return KeyEventResult.ignored;
++          final action = Actions.maybeFind<Intent>(ctx, intent: entry.value);
++          if (action == null) return KeyEventResult.ignored;
++          Actions.of(ctx).invokeActionIfEnabled(action, entry.value, ctx);
++          return KeyEventResult.handled;
++        }
+       }
+     }
+     // Alacritty `input/keyboard.rs`: while `display.ime.preedit()` is set, key_input
+     // returns immediately — Backspace/arrows/printables stay with the OS IME, not
+     // the PTY. Shortcuts above still run (Ctrl+Shift+C, etc.).
++    //
++    // Enter is the exception: it *ends* the composition, and the program on the
++    // other side of the PTY still has to receive it — otherwise a prompt typed
++    // with an IME active can never be submitted (the REPL just sits there).
++    // We must not write CR here: the IME commits its preedit *after* this
++    // event, so a synchronous CR would reach the program before the text it
++    // submits. Queue it instead — [ImeSession] writes it right after the
++    // commit lands. Every other key keeps alacritty parity: the IME needs
++    // arrows / Backspace / Esc to edit and cancel its own preedit, and
++    // echoing them into the PTY as well would feed the program keys the user
++    // meant for the candidate window.
+     if (_ime.isComposing) {
++      if (event.logicalKey == LogicalKeyboardKey.enter ||
++          event.logicalKey == LogicalKeyboardKey.numpadEnter) {
++        _ime.requestDeferredEnter();
++      }
+       return KeyEventResult.ignored;
+     }
++    // Win32-input-mode (DECSET 9001): the program asked for keys as ConPTY
++    // win32-input sequences, the way Windows Terminal sends them once
++    // PSReadLine has enabled the mode. The *whole* key stream must be in that
++    // form — ConPTY-native TUIs (amafloat) only recognise Enter as a key when
++    // it arrives so and insert a bare CR as a newline — so printables are not
++    // deferred to TextInput here, and key releases are reported too.
++    if (win32) {
++      final bytes = _encodeWin32Key(
++        event.logicalKey,
++        event.character,
++        event.physicalKey,
++        hw,
++        keyDown: event is! KeyUpEvent,
++      );
++      if (bytes != null) {
++        _onTerminalInputStart();
++        _writeToEngine(bytes);
++        return KeyEventResult.handled;
++      }
++      // Unknown key: fall through to the legacy encoder below.
++    }
+     if (ImeKeyRouting.isDeferrablePrintableKeyEvent(event, hw) &&
+         ImeKeyRouting.shouldDeferPrintableToTextInput(
+           imeAttached: _ime.isAttached,
+@@ -551,6 +598,19 @@ class TerminalViewState extends State<TerminalView>
+ 
+   void _onImeBackspace() {
+     final hw = HardwareKeyboard.instance;
++    if (_kitty.win32InputMode) {
++      final bytes = _encodeWin32Key(
++        LogicalKeyboardKey.backspace,
++        null,
++        null,
++        hw,
++        keyDown: true,
++      );
++      if (bytes == null) return;
++      _onTerminalInputStart();
++      _writeToEngine(bytes);
++      return;
++    }
+     final bytes = encodeKey(
+       LogicalKeyboardKey.backspace,
+       null,
+@@ -565,6 +625,79 @@ class TerminalViewState extends State<TerminalView>
+     _writeToEngine(bytes);
+   }
+ 
++  /// Write the Enter that [_onKeyFallback] queued while the OS IME owned a
++  /// composition (see [ImeSession.requestDeferredEnter]).
++  ///
++  /// Modifiers are deliberately not re-read from [HardwareKeyboard]: the key
++  /// event is long gone by the time the composition commits, so a re-read
++  /// would be stale — and a stale modifier is exactly how a modified-Enter
++  /// CSI-u sequence leaks into a program that only understands legacy bytes.
++  /// A plain CR is what "submit" means.
++  void _onImeDeferredEnter() {
++    if (_kitty.win32InputMode) {
++      final bytes = _encodeWin32Key(
++        LogicalKeyboardKey.enter,
++        null,
++        null,
++        HardwareKeyboard.instance,
++        keyDown: true,
++      );
++      if (bytes == null) return;
++      _onTerminalInputStart();
++      _writeToEngine(bytes);
++      return;
++    }
++    final bytes = encodeKey(
++      LogicalKeyboardKey.enter,
++      null,
++      modeFlags: _grid.modeFlags,
++    );
++    if (bytes == null) return;
++    _onTerminalInputStart();
++    _writeToEngine(bytes);
++  }
++
++  /// Encode a key as a win32-input-mode sequence (ConPTY
++  /// `CSI Vk;Sc;Uc;Kd;Cs;Rc_`) with the current modifier state — the form
++  /// Windows Terminal sends once the program (or PSReadLine) has enabled
++  /// `CSI ? 9001 h`. Null for keys without a Windows identity.
++  Uint8List? _encodeWin32Key(
++    LogicalKeyboardKey logicalKey,
++    String? character,
++    PhysicalKeyboardKey? physicalKey,
++    HardwareKeyboard hw, {
++    required bool keyDown,
++  }) {
++    return encodeWin32InputKey(
++      logicalKey: logicalKey,
++      physicalKey: physicalKey,
++      character: character,
++      keyDown: keyDown,
++      ctrl: hw.isControlPressed,
++      controlKeyState: _win32ControlKeyState(hw),
++    );
++  }
++
++  /// `KEY_EVENT_RECORD.dwControlKeyState` for the held modifiers. Lock states
++  /// (NumLock / CapsLock) are not observable from Flutter and are left off.
++  static int _win32ControlKeyState(HardwareKeyboard hw) {
++    var cs = 0;
++    if (hw.isShiftPressed) cs |= kWin32ShiftPressed;
++    if (hw.logicalKeysPressed.contains(LogicalKeyboardKey.controlLeft)) {
++      cs |= kWin32LeftCtrlPressed;
++    }
++    if (hw.logicalKeysPressed.contains(LogicalKeyboardKey.controlRight)) {
++      cs |= kWin32RightCtrlPressed;
++    }
++    if (hw.logicalKeysPressed.contains(LogicalKeyboardKey.altLeft)) {
++      cs |= kWin32LeftAltPressed;
++    }
++    if (hw.logicalKeysPressed.contains(LogicalKeyboardKey.altRight)) {
++      cs |= kWin32RightAltPressed;
++    }
++    return cs;
++  }
++
+   void _reportCaretRectToIme() {
+     if (!_ime.isAttached) return;
+     final renderBox = context.findRenderObject() as RenderBox?;
+diff --git a/test/ime_session_test.dart b/test/ime_session_test.dart
+index 5c3341d..f4f0ec2 100644
+--- a/test/ime_session_test.dart
++++ b/test/ime_session_test.dart
+@@ -251,4 +251,148 @@ void main() {
+     expect(() => s.detach(), returnsNormally);
+     expect(s.isAttached, isFalse);
+   });
++
++  // A terminal's Enter is CR (0x0d). An IME — or the platform text input
++  // handing back an editing value that grew by a newline — can commit `\n`
++  // or `\r\n`; written as-is that reaches the program as Ctrl+J, which REPLs
++  // and TUIs read as "insert a newline" instead of "submit" (amafloat's chat
++  // input: Enter sends, Ctrl+J adds a line).
++  group('committed line breaks collapse to CR', () {
++    test('a committed LF is delivered as CR', () {
++      final commits = <String>[];
++      final s = ImeSession(
++        onCommit: commits.add,
++        onPreeditChanged: (_) {},
++        onBackspace: noopBackspace,
++      );
++      s.updateEditingValue(const TextEditingValue(
++          text: '  hi\n', selection: TextSelection.collapsed(offset: 5)));
++      expect(commits, ['hi\r']);
++    });
++
++    test('a committed CRLF collapses to a single CR', () {
++      final commits = <String>[];
++      final s = ImeSession(
++        onCommit: commits.add,
++        onPreeditChanged: (_) {},
++        onBackspace: noopBackspace,
++      );
++      s.updateEditingValue(const TextEditingValue(
++          text: '  hi\r\n', selection: TextSelection.collapsed(offset: 6)));
++      expect(commits, ['hi\r']);
++    });
++
++    test('a commit without line breaks is untouched', () {
++      final commits = <String>[];
++      final s = ImeSession(
++        onCommit: commits.add,
++        onPreeditChanged: (_) {},
++        onBackspace: noopBackspace,
++      );
++      s.updateEditingValue(const TextEditingValue(
++          text: '  你好', selection: TextSelection.collapsed(offset: 4)));
++      expect(commits, ['你好']);
++    });
++
++    test('a wholesale replace normalizes too', () {
++      final commits = <String>[];
++      final s = ImeSession(
++        onCommit: commits.add,
++        onPreeditChanged: (_) {},
++        onBackspace: noopBackspace,
++      );
++      s.updateEditingValue(const TextEditingValue(
++          text: 'hi\n', selection: TextSelection.collapsed(offset: 3)));
++      expect(commits, ['hi\r']);
++    });
++  });
++
++  // Enter pressed while the platform IM owns a composition must still reach
++  // the program — but only once the composition has committed, so the CR
++  // lands after the text it submits.
++  group('deferred Enter during composition', () {
++    test('queued Enter fires once the composition commits', () {
++      final commits = <String>[];
++      var enters = 0;
++      final s = ImeSession(
++        onCommit: commits.add,
++        onPreeditChanged: (_) {},
++        onBackspace: noopBackspace,
++        onDeferredEnter: () => enters++,
++      );
++      s.updateEditingValue(const TextEditingValue(
++          text: '  ni', composing: TextRange(start: 2, end: 4)));
++      expect(s.isComposing, isTrue);
++      s.requestDeferredEnter();
++      expect(enters, 0, reason: 'still composing — the commit has not landed');
++      s.updateEditingValue(const TextEditingValue(
++          text: '  你', selection: TextSelection.collapsed(offset: 3)));
++      expect(commits, ['你']);
++      expect(enters, 1);
++    });
++
++    test('no Enter when the commit already carried a line break', () {
++      var enters = 0;
++      final s = ImeSession(
++        onCommit: (_) {},
++        onPreeditChanged: (_) {},
++        onBackspace: noopBackspace,
++        onDeferredEnter: () => enters++,
++      );
++      s.updateEditingValue(const TextEditingValue(
++          text: '  ni', composing: TextRange(start: 2, end: 4)));
++      s.requestDeferredEnter();
++      s.updateEditingValue(const TextEditingValue(
++          text: '  你\n', selection: TextSelection.collapsed(offset: 4)));
++      expect(enters, 0, reason: 'the committed CR already is the Enter');
++    });
++
++    test('requestDeferredEnter outside a composition is ignored', () {
++      var enters = 0;
++      final s = ImeSession(
++        onCommit: (_) {},
++        onPreeditChanged: (_) {},
++        onBackspace: noopBackspace,
++        onDeferredEnter: () => enters++,
++      );
++      s.requestDeferredEnter();
++      // A later, unrelated commit must not deliver a stale Enter.
++      s.updateEditingValue(const TextEditingValue(
++          text: '  hi', selection: TextSelection.collapsed(offset: 4)));
++      expect(enters, 0);
++    });
++
++    test('a queued Enter is dropped when the session detaches', () {
++      var enters = 0;
++      final s = ImeSession(
++        onCommit: (_) {},
++        onPreeditChanged: (_) {},
++        onBackspace: noopBackspace,
++        onDeferredEnter: () => enters++,
++      );
++      s.updateEditingValue(const TextEditingValue(
++          text: '  ni', composing: TextRange(start: 2, end: 4)));
++      s.requestDeferredEnter();
++      s.detach();
++      s.updateEditingValue(const TextEditingValue(
++          text: '  你', selection: TextSelection.collapsed(offset: 3)));
++      expect(enters, 0);
++    });
++
++    test('a queued Enter without a callback is a safe no-op', () {
++      final s = ImeSession(
++        onCommit: (_) {},
++        onPreeditChanged: (_) {},
++        onBackspace: noopBackspace,
++      );
++      s.updateEditingValue(const TextEditingValue(
++          text: '  ni', composing: TextRange(start: 2, end: 4)));
++      s.requestDeferredEnter();
++      expect(
++        () => s.updateEditingValue(const TextEditingValue(
++            text: '  你', selection: TextSelection.collapsed(offset: 3))),
++        returnsNormally,
++      );
++    });
++  });
+ }
+diff --git a/test/win32_input_test.dart b/test/win32_input_test.dart
+new file mode 100644
+index 0000000..e11f9be
+--- /dev/null
++++ b/test/win32_input_test.dart
+@@ -0,0 +1,266 @@
++import 'dart:convert' show ascii;
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++import 'package:flutter_alacritty/config/terminal_config.dart';
++import 'package:flutter_alacritty/engine/terminal_engine.dart';
++import 'package:flutter_alacritty/input/kitty_keyboard.dart';
++import 'package:flutter_alacritty/input/win32_input.dart';
++import 'package:flutter_alacritty/ui/terminal_view.dart';
++
++import 'fake_binding.dart';
++
++String s(List<int> bytes) => ascii.decode(bytes);
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++
++  group('encodeWin32InputKey', () {
++    test('Enter down is CSI 13;28;13;1;0;1_', () {
++      final b = encodeWin32InputKey(
++        logicalKey: LogicalKeyboardKey.enter,
++        physicalKey: PhysicalKeyboardKey.enter,
++        character: '\r',
++        keyDown: true,
++        controlKeyState: 0,
++      );
++      expect(s(b!), '\x1b[13;28;13;1;0;1_');
++    });
++
++    test('letter uses the HID key identity and the produced character', () {
++      final b = encodeWin32InputKey(
++        logicalKey: LogicalKeyboardKey.keyH,
++        physicalKey: PhysicalKeyboardKey.keyH,
++        character: 'H',
++        keyDown: true,
++        controlKeyState: kWin32ShiftPressed,
++      );
++      expect(s(b!), '\x1b[72;35;72;1;16;1_');
++    });
++
++    test('Ctrl+C carries the control code and LEFT_CTRL_PRESSED', () {
++      final b = encodeWin32InputKey(
++        logicalKey: LogicalKeyboardKey.keyC,
++        physicalKey: PhysicalKeyboardKey.keyC,
++        keyDown: true,
++        controlKeyState: kWin32LeftCtrlPressed,
++        ctrl: true,
++      );
++      expect(s(b!), '\x1b[67;46;3;1;8;1_');
++    });
++
++    test('extended keys set ENHANCED_KEY', () {
++      final b = encodeWin32InputKey(
++        logicalKey: LogicalKeyboardKey.arrowUp,
++        physicalKey: PhysicalKeyboardKey.arrowUp,
++        keyDown: true,
++        controlKeyState: 0,
++      );
++      expect(s(b!), '\x1b[38;200;0;1;256;1_'); // VK_UP=0x26 sc=0xC8 cs=0x100
++    });
++
++    test('key release reports Kd=0', () {
++      final b = encodeWin32InputKey(
++        logicalKey: LogicalKeyboardKey.enter,
++        physicalKey: PhysicalKeyboardKey.enter,
++        keyDown: false,
++        controlKeyState: 0,
++      );
++      // Enter always carries its character, like a Windows key-up record.
++      expect(s(b!), '\x1b[13;28;13;0;0;1_');
++    });
++
++    test('numpad Enter is the extended Enter key', () {
++      final b = encodeWin32InputKey(
++        logicalKey: LogicalKeyboardKey.numpadEnter,
++        physicalKey: PhysicalKeyboardKey.numpadEnter,
++        character: '\r',
++        keyDown: true,
++        controlKeyState: 0,
++      );
++      expect(s(b!), '\x1b[13;28;13;1;256;1_');
++    });
++
++    test('falls back to the logical key without a physical key', () {
++      expect(
++        s(
++          encodeWin32InputKey(
++            logicalKey: LogicalKeyboardKey.keyA,
++            character: 'a',
++            keyDown: true,
++            controlKeyState: 0,
++          )!,
++        ),
++        '\x1b[65;30;97;1;0;1_',
++      );
++      expect(
++        s(
++          encodeWin32InputKey(
++            logicalKey: LogicalKeyboardKey.enter,
++            keyDown: true,
++            controlKeyState: 0,
++          )!,
++        ),
++        '\x1b[13;28;13;1;0;1_',
++      );
++    });
++
++    test('keys without a Windows identity return null', () {
++      expect(
++        encodeWin32InputKey(
++          logicalKey: const LogicalKeyboardKey(0x0000ffff),
++          keyDown: true,
++          controlKeyState: 0,
++        ),
++        isNull,
++      );
++    });
++  });
++
++  group('KittyKeyboardProtocol win32-input-mode tracking', () {
++    Uint8List bytes(String s) => Uint8List.fromList(s.codeUnits);
++
++    test('CSI ? 9001 h enables the mode without consuming the bytes', () {
++      final k = KittyKeyboardProtocol();
++      final r = k.processOutbound(bytes('\x1b[?9001h'));
++      expect(k.win32InputMode, isTrue);
++      expect(r.passThrough, bytes('\x1b[?9001h'));
++      expect(r.responses, isEmpty);
++    });
++
++    test('CSI ? 9001 l disables it again', () {
++      final k = KittyKeyboardProtocol()..win32InputMode = true;
++      k.processOutbound(bytes('\x1b[?9001l'));
++      expect(k.win32InputMode, isFalse);
++    });
++
++    test('other DEC modes and DECRQM queries leave it alone', () {
++      final k = KittyKeyboardProtocol();
++      k.processOutbound(bytes('\x1b[?25h\x1b[?1004h\x1b[?2004h'));
++      expect(k.win32InputMode, isFalse);
++      k.processOutbound(bytes('\x1b[?9001\$p'));
++      expect(k.win32InputMode, isFalse);
++      k.processOutbound(bytes('\x1b[?9002h'));
++      expect(k.win32InputMode, isFalse);
++    });
++
++    test('a sequence split across chunks is still recognised', () {
++      final k = KittyKeyboardProtocol();
++      final a = k.processOutbound(bytes('abc\x1b[?90'));
++      final b = k.processOutbound(bytes('01hxyz'));
++      expect(k.win32InputMode, isTrue);
++      expect(
++        ascii.decode([...a.passThrough, ...b.passThrough]),
++        'abc\x1b[?9001hxyz',
++      );
++    });
++
++    test('kitty parsing still works around it', () {
++      final k = KittyKeyboardProtocol();
++      final r = k.processOutbound(bytes('\x1b[?9001h\x1b[?u'));
++      expect(k.win32InputMode, isTrue);
++      expect(r.responses, hasLength(1));
++      expect(ascii.decode(r.responses.single), '\x1b[?15u');
++    });
++  });
++
++  group('TerminalView in win32-input-mode', () {
++    Future<(TerminalEngine, List<List<int>>)> pump(
++      WidgetTester tester, {
++      required bool win32,
++    }) async {
++      final engine = TerminalEngine.fromBinding(
++        FakeBinding(),
++        config: TerminalConfig.defaults(),
++        schedule: (_) {},
++      );
++      engine.kitty.win32InputMode = win32;
++      final writes = <List<int>>[];
++      final sub = engine.output.listen((b) => writes.add(List<int>.from(b)));
++      addTearDown(() async {
++        await sub.cancel();
++        engine.dispose();
++      });
++      await tester.pumpWidget(
++        MaterialApp(home: Scaffold(body: TerminalView(engine))),
++      );
++      await tester.pumpAndSettle();
++      await tester.tap(find.byType(TerminalView));
++      await tester.pumpAndSettle();
++      return (engine, writes);
++    }
++
++    testWidgets(
++      'keys are reported as win32-input sequences, down and up',
++      (tester) async {
++        final (_, writes) = await pump(tester, win32: true);
++
++        await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
++        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
++        await tester.pump();
++
++        expect(writes.map(ascii.decode).toList(), [
++          '\x1b[72;35;104;1;0;1_', // h down
++          '\x1b[72;35;0;0;0;1_', // h up
++          '\x1b[13;28;13;1;0;1_', // Enter down
++          '\x1b[13;28;13;0;0;1_', // Enter up
++        ]);
++      },
++      variant: TargetPlatformVariant.only(TargetPlatform.windows),
++    );
++
++    testWidgets(
++      'printables are not deferred to TextInput in this mode',
++      (tester) async {
++        final (_, writes) = await pump(tester, win32: true);
++
++        await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
++        await tester.pump();
++
++        // Without the mode this is `[]` on Windows (deferred to TextInput).
++        expect(writes.map(ascii.decode).toList(), [
++          '\x1b[65;30;97;1;0;1_',
++          '\x1b[65;30;0;0;0;1_',
++        ]);
++      },
++      variant: TargetPlatformVariant.only(TargetPlatform.windows),
++    );
++
++    testWidgets(
++      'with the mode off nothing changes (legacy bytes)',
++      (tester) async {
++        final (_, writes) = await pump(tester, win32: false);
++
++        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
++        await tester.pump();
++
++        expect(writes, hasLength(1));
++        expect(writes.single, [0x0d]);
++      },
++      variant: TargetPlatformVariant.only(TargetPlatform.windows),
++    );
++
++    testWidgets(
++      'the mode is picked up from PTY output (PSReadLine)',
++      (tester) async {
++        final (engine, writes) = await pump(tester, win32: false);
++
++        // PSReadLine's startup sequence, as Octodo feeds it to the engine.
++        engine.feedWithKitty(
++          Uint8List.fromList('\x1b[?9001h\x1b[?1004h'.codeUnits),
++        );
++        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
++        await tester.pump();
++
++        expect(engine.kitty.win32InputMode, isTrue);
++        expect(writes.map(ascii.decode).toList(), [
++          '\x1b[13;28;13;1;0;1_',
++          '\x1b[13;28;13;0;0;1_',
++        ]);
++      },
++      variant: TargetPlatformVariant.only(TargetPlatform.windows),
++    );
++  });
++}
